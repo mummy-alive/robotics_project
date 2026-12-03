@@ -26,8 +26,8 @@ const int LCD_COLS = 16;               // 2004 LCD면 20
 const char LCD_LABEL_LEFT[] = "AI";
 const char LCD_LABEL_RIGHT[] = "HUMAN";
 
-const int ANGLE_INIT = 165;           // 닫힘(대기) 각도
-const int ANGLE_OPEN = 105;            // 열림 각도
+const int ANGLE_INIT = 85;          // 닫힘(대기) 각도
+const int ANGLE_OPEN = 5;            // 열림 각도
 const unsigned long OPEN_HOLD_MS = 2000;     // 열린 채 유지하는 시간
 const unsigned long SERVO_TRAVEL_MS = 500;   // 닫힘 각도로 돌아가는 데 주는 시간 (이후 DONE)
 
@@ -133,6 +133,7 @@ void dumpUpdate() {
   } else if (dumpPhase == DUMP_CLOSING && now - dumpPhaseStart >= SERVO_TRAVEL_MS) {
     dumpPhase = DUMP_IDLE;
     Serial.println("DONE");
+    lcdBegin(false);  // 서보가 움직이는 동안 LCD가 초기화를 잃었을 수 있어 다시 그린다
   }
 }
 
@@ -178,31 +179,50 @@ void lcdPrintRow(int row, const char *text) {
   for (const char *p = text; *p != '\0'; p++) lcdSend((uint8_t)*p, LCD_RS);
 }
 
-void lcdShowScore(int left, int right) {
-  if (lcdAddr == 0) return;
+int lcdLeft = 0;   // 마지막으로 표시한 점수
+int lcdRight = 0;
+
+void lcdDrawScore() {
   // "0 : 0"을 가운데에 둔다: 왼쪽 점수는 오른쪽 정렬, 오른쪽 점수는 왼쪽 정렬.
   char row[LCD_COLS + 1];
   int half = (LCD_COLS - 3) / 2;
-  snprintf(row, sizeof(row), "%*d : %-*d", half, left, LCD_COLS - 3 - half, right);
+  snprintf(row, sizeof(row), "%*d : %-*d", half, lcdLeft, LCD_COLS - 3 - half, lcdRight);
   lcdPrintRow(1, row);
 }
 
-void lcdBegin() {
-  Wire.begin(LCD_SDA_PIN, LCD_SCL_PIN);
+// 주어진 핀으로 I2C를 열고 LCD 백팩 주소를 찾는다. 없으면 0.
+uint8_t lcdFind(int sdaPin, int sclPin) {
+  Wire.end();
+  Wire.begin(sdaPin, sclPin);
   // 백팩 주소는 보통 0x27 또는 0x3F. 못 찾으면 가능한 범위를 훑는다.
   const uint8_t candidates[] = {0x27, 0x3F};
   for (uint8_t addr : candidates) {
-    if (i2cPresent(addr)) { lcdAddr = addr; break; }
+    if (i2cPresent(addr)) return addr;
   }
-  for (uint8_t addr = 0x20; lcdAddr == 0 && addr <= 0x3F; addr++) {
-    if ((addr <= 0x27 || addr >= 0x38) && i2cPresent(addr)) lcdAddr = addr;
+  for (uint8_t addr = 0x20; addr <= 0x3F; addr++) {
+    if ((addr <= 0x27 || addr >= 0x38) && i2cPresent(addr)) return addr;
+  }
+  return 0;
+}
+
+// LCD를 찾아 초기화하고 라벨과 마지막 점수를 그린다. 성공하면 true.
+// 서보가 움직일 때 전원 전압이 흔들리면 LCD가 응답을 못 하거나 초기화를 잃을 수 있어서,
+// 부팅 때뿐 아니라 덤프가 끝난 뒤와 LCD를 못 찾은 상태에서 점수가 올 때도 다시 부른다.
+bool lcdBegin(bool report) {
+  lcdAddr = lcdFind(LCD_SDA_PIN, LCD_SCL_PIN);
+  if (lcdAddr == 0) {
+    // SDA/SCL이 바뀌어 꽂힌 경우에도 동작하게 반대로도 찾아본다.
+    lcdAddr = lcdFind(LCD_SCL_PIN, LCD_SDA_PIN);
+    if (lcdAddr != 0 && report) Serial.println("LCD SDA/SCL SWAPPED");
   }
   if (lcdAddr == 0) {
-    Serial.println("LCD NOT FOUND");
-    return;
+    if (report) Serial.println("LCD NOT FOUND");
+    return false;
   }
-  Serial.print("LCD 0x");
-  Serial.println(lcdAddr, HEX);
+  if (report) {
+    Serial.print("LCD 0x");
+    Serial.println(lcdAddr, HEX);
+  }
 
   // HD44780 4비트 모드 초기화 순서
   delay(50);
@@ -219,7 +239,15 @@ void lcdBegin() {
   snprintf(row, sizeof(row), "%-*s%s",
            (int)(LCD_COLS - strlen(LCD_LABEL_RIGHT)), LCD_LABEL_LEFT, LCD_LABEL_RIGHT);
   lcdPrintRow(0, row);
-  lcdShowScore(0, 0);
+  lcdDrawScore();
+  return true;
+}
+
+void lcdShowScore(int left, int right) {
+  lcdLeft = left;
+  lcdRight = right;
+  if (lcdAddr == 0) lcdBegin(false);  // 못 찾은 상태였으면 다시 찾는다 (성공하면 점수까지 그린다)
+  else lcdDrawScore();
 }
 
 // ---------------------------------------------------------------- 시리얼 수신
@@ -256,10 +284,20 @@ void serialUpdate() {
 void setup() {
   Serial.begin(115200);
   servoBegin();
-  lcdBegin();
   for (int i = 0; i < 2; i++) pinMode(BUTTON_PINS[i], INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(BUTTON_PINS[0]), onPress1, FALLING);
   attachInterrupt(digitalPinToInterrupt(BUTTON_PINS[1]), onPress2, FALLING);
+
+  // 서보가 대기 각도로 가는 동안은 전압이 흔들리므로, 멈춘 뒤에 LCD를 찾는다.
+  delay(SERVO_TRAVEL_MS);
+  for (int attempt = 0; attempt < 3; attempt++) {
+    if (lcdBegin(attempt == 2)) break;  // 마지막 시도에서만 결과를 알린다
+    delay(300);
+  }
+  if (lcdAddr != 0) {
+    Serial.print("LCD READY 0x");
+    Serial.println(lcdAddr, HEX);
+  }
 }
 
 void loop() {
