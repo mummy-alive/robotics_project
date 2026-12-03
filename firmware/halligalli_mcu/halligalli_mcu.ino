@@ -10,7 +10,8 @@
 // 배선 [가정]
 //   버튼: 핀 - 버튼 - GND (내부 풀업 사용, 누르면 LOW)
 //   서보: 신호선만 D32. 전원은 외부 5V, GND는 ESP32와 공통.
-//   LCD : I2C 문자 LCD (PCF8574 백팩). SDA = D21, SCL = D22, VCC = 5V.
+//   LCD : I2C 문자 LCD (PCF8574 백팩). SDA = D21, SCL = D22, VCC = VIN(5V).
+//         3V3에 연결하면 명암이 부족해 글자가 보이지 않는다.
 
 #include <Arduino.h>
 #include <Wire.h>
@@ -155,6 +156,9 @@ void lcdExpanderWrite(uint8_t data) {
 }
 
 void lcdWriteNibble(uint8_t data) {  // 상위 4비트 = 데이터, 하위 = RS
+  // RS와 데이터를 먼저 내보내 안정시킨 뒤 EN을 올렸다 내린다.
+  // (EN과 동시에 바꾸면 RS 셋업 시간이 부족해 글자가 명령으로 잘못 읽힌다.)
+  lcdExpanderWrite(data);
   lcdExpanderWrite(data | LCD_EN);
   delayMicroseconds(1);
   lcdExpanderWrite(data);
