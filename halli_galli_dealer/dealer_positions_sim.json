@@ -1,0 +1,143 @@
+{
+  "HOME": {
+    "joint": [
+      90.05,
+      0.24,
+      95.69,
+      -3.04,
+      84.46,
+      4.41
+    ],
+    "tcp": null,
+    "taught_at": "sim: copied from real"
+  },
+  "PRESS_ABOVE": {
+    "joint": [
+      93.89,
+      41.53,
+      65.87,
+      -6.06,
+      68.8,
+      96.79
+    ],
+    "tcp": [
+      -35.7,
+      629.3,
+      210.7,
+      37.8,
+      173.0,
+      38.9
+    ],
+    "taught_at": "sim: copied from real"
+  },
+  "PRESS_DOWN": {
+    "joint": [
+      93.89,
+      45.1,
+      66.03,
+      -6.06,
+      68.42,
+      96.79
+    ],
+    "tcp": [
+      -35.9,
+      632.9,
+      170.3,
+      9.3,
+      174.2,
+      10.1
+    ],
+    "taught_at": "sim: copied from real"
+  },
+  "PICK_ABOVE": {
+    "joint": [
+      93.71,
+      27.98,
+      79.84,
+      -3.03,
+      70.61,
+      4.41
+    ],
+    "tcp": [
+      -34.1,
+      544.0,
+      262.7,
+      32.1,
+      176.7,
+      -58.0
+    ],
+    "taught_at": "sim: copied from real"
+  },
+  "PICK_DOWN": {
+    "joint": [
+      93.71,
+      31.98,
+      78.84,
+      -3.03,
+      70.61,
+      4.41
+    ],
+    "tcp": null,
+    "taught_at": "sim: made-up"
+  },
+  "A_ABOVE": {
+    "joint": [
+      73.71,
+      27.98,
+      79.84,
+      -3.03,
+      70.61,
+      4.41
+    ],
+    "tcp": null,
+    "taught_at": "sim: made-up"
+  },
+  "A_DOWN": {
+    "joint": [
+      73.71,
+      31.98,
+      78.84,
+      -3.03,
+      70.61,
+      4.41
+    ],
+    "tcp": null,
+    "taught_at": "sim: made-up"
+  },
+  "B_ABOVE": {
+    "joint": [
+      58.71,
+      27.98,
+      79.84,
+      -3.03,
+      70.61,
+      4.41
+    ],
+    "tcp": null,
+    "taught_at": "sim: made-up"
+  },
+  "B_DOWN": {
+    "joint": [
+      58.71,
+      31.98,
+      78.84,
+      -3.03,
+      70.61,
+      4.41
+    ],
+    "tcp": null,
+    "taught_at": "sim: made-up"
+  },
+  "PRESS_AWAY": {
+    "joint": [
+      93.89,
+      33.53,
+      60.87,
+      -6.06,
+      68.8,
+      96.79
+    ],
+    "tcp": null,
+    "taught_at": "sim: made-up"
+  }
+}
