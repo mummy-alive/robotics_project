@@ -4,7 +4,7 @@
 //   MCU -> PC : "B1" / "B2"  버튼 눌림 (먼저 누른 쪽만)
 //   MCU -> PC : "DONE"       덤프 완료
 //   PC -> MCU : "DUMP"       덤프 모터 구동
-//   PC -> MCU : "SCORE a b"  LCD 점수 표시 갱신 (a = AI(왼쪽), b = 인간(오른쪽))
+//   PC -> MCU : "SCORE a b"  LCD 점수 표시 갱신 (a = AI, b = 인간). 화면에는 "인간 : AI" 순으로 표시
 //   PC -> MCU : "SERVO n"    서보를 n도로 이동 (각도 조정용 테스트 명령)
 //
 // 배선 [가정]
@@ -22,9 +22,11 @@ const int SERVO_PIN = 32;
 
 const int LCD_SDA_PIN = 21;
 const int LCD_SCL_PIN = 22;
-const int LCD_COLS = 16;               // 2004 LCD면 20
-const char LCD_LABEL_LEFT[] = "AI";
-const char LCD_LABEL_RIGHT[] = "HUMAN";
+const int LCD_COLS = 16;               // 16x2 문자 LCD
+const bool LCD_UPSIDE_DOWN = true;     // LCD를 거꾸로 달았을 때 true (글자를 180도 돌려 표시)
+// 화면 배치: 왼쪽 = 인간, 오른쪽 = AI
+const char LCD_LABEL_LEFT[] = "HUMAN";
+const char LCD_LABEL_RIGHT[] = "AI";
 
 const int ANGLE_INIT = 82;          // 닫힘(대기) 각도
 const int ANGLE_OPEN = 5;            // 열림 각도
@@ -173,20 +175,74 @@ void lcdSend(uint8_t value, uint8_t mode) {
 
 void lcdCommand(uint8_t value) { lcdSend(value, 0); }
 
-void lcdPrintRow(int row, const char *text) {
-  static const uint8_t ROW_OFFSETS[4] = {0x00, 0x40, 0x14, 0x54};
-  lcdCommand(0x80 | ROW_OFFSETS[row]);
-  for (const char *p = text; *p != '\0'; p++) lcdSend((uint8_t)*p, LCD_RS);
+// ---- 180도 뒤집어 표시 (LCD_UPSIDE_DOWN)
+// 문자 LCD에는 회전 기능이 없어서, 줄 순서와 글자 순서를 뒤집고 글자 모양도 뒤집어 보낸다.
+// 0, 8, H, I, N, :, - 등은 뒤집어도 같은 모양이고 6<->9, M<->W는 서로 바꿔 쓰면 된다.
+// 그렇지 않은 글자는 사용자 정의 글자(최대 8개)로 만든다. 여기 없는 글자는 뒤집히지 않고 나온다.
+const char LCD_FLIP_CHARS[8] = {'A', 'U', '1', '2', '3', '4', '5', '7'};
+const uint8_t LCD_FLIP_GLYPHS[8][7] = {  // 바로 선 모양 (5x7). 보낼 때 뒤집는다.
+  {0b01110, 0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001},  // A
+  {0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110},  // U
+  {0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110},  // 1
+  {0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111},  // 2
+  {0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110},  // 3
+  {0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010},  // 4
+  {0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110},  // 5
+  {0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000},  // 7
+};
+
+uint8_t lcdReverse5(uint8_t bits) {
+  uint8_t out = 0;
+  for (int i = 0; i < 5; i++) {
+    if (bits & (1 << i)) out |= 1 << (4 - i);
+  }
+  return out;
 }
 
-int lcdLeft = 0;   // 마지막으로 표시한 점수
-int lcdRight = 0;
+void lcdLoadFlippedGlyphs() {
+  for (int i = 0; i < 8; i++) {
+    lcdCommand(0x40 | (i << 3));  // 사용자 정의 글자 i번
+    for (int r = 0; r < 7; r++) lcdSend(lcdReverse5(LCD_FLIP_GLYPHS[i][6 - r]), LCD_RS);
+    lcdSend(0, LCD_RS);           // 커서 줄은 비움
+  }
+}
+
+uint8_t lcdFlipChar(char c) {
+  for (int i = 0; i < 8; i++) {
+    if (c == LCD_FLIP_CHARS[i]) return 8 + i;  // 코드 8~15는 사용자 정의 글자 0~7과 같다
+  }
+  switch (c) {
+    case '6': return '9';
+    case '9': return '6';
+    case 'M': return 'W';
+    case 'W': return 'M';
+    default:  return (uint8_t)c;
+  }
+}
+
+// row: 보는 사람 기준 줄 번호 (0 = 윗줄, 1 = 아랫줄)
+void lcdPrintRow(int row, const char *text) {
+  static const uint8_t ROW_OFFSETS[2] = {0x00, 0x40};
+  if (!LCD_UPSIDE_DOWN) {
+    lcdCommand(0x80 | ROW_OFFSETS[row]);
+    for (const char *p = text; *p != '\0'; p++) lcdSend((uint8_t)*p, LCD_RS);
+    return;
+  }
+  // 뒤집힌 화면: 반대쪽 줄에, 줄의 오른쪽 끝에 맞춰, 뒤에서부터 쓴다.
+  int len = strlen(text);
+  if (len > LCD_COLS) len = LCD_COLS;
+  lcdCommand(0x80 | (ROW_OFFSETS[1 - row] + (LCD_COLS - len)));
+  for (int i = len - 1; i >= 0; i--) lcdSend(lcdFlipChar(text[i]), LCD_RS);
+}
+
+int lcdAi = 0;      // 마지막으로 받은 점수
+int lcdHuman = 0;
 
 void lcdDrawScore() {
   // "0 : 0"을 가운데에 둔다: 왼쪽 점수는 오른쪽 정렬, 오른쪽 점수는 왼쪽 정렬.
   char row[LCD_COLS + 1];
   int half = (LCD_COLS - 3) / 2;
-  snprintf(row, sizeof(row), "%*d : %-*d", half, lcdLeft, LCD_COLS - 3 - half, lcdRight);
+  snprintf(row, sizeof(row), "%*d : %-*d", half, lcdHuman, LCD_COLS - 3 - half, lcdAi);
   lcdPrintRow(1, row);
 }
 
@@ -234,6 +290,7 @@ bool lcdBegin(bool report) {
   lcdCommand(0x0C);            // 표시 켬, 커서 끔
   lcdCommand(0x01); delay(2);  // 화면 지움
   lcdCommand(0x06);            // 커서 오른쪽 이동
+  if (LCD_UPSIDE_DOWN) lcdLoadFlippedGlyphs();
 
   char row[LCD_COLS + 1];
   snprintf(row, sizeof(row), "%-*s%s",
@@ -243,9 +300,9 @@ bool lcdBegin(bool report) {
   return true;
 }
 
-void lcdShowScore(int left, int right) {
-  lcdLeft = left;
-  lcdRight = right;
+void lcdShowScore(int ai, int human) {
+  lcdAi = ai;
+  lcdHuman = human;
   if (lcdAddr == 0) lcdBegin(false);  // 못 찾은 상태였으면 다시 찾는다 (성공하면 점수까지 그린다)
   else lcdDrawScore();
 }

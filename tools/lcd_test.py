@@ -2,8 +2,8 @@
 
 사용법 (프로젝트 루트에서):  python tools/lcd_test.py --port COM5
 
-- a: 왼쪽(AI) +1
-- d: 오른쪽(인간) +1
+- a: 왼쪽(인간) +1
+- d: 오른쪽(AI) +1
 - s: 램프(덤프 서보) 구동. 열렸다가 닫히면 MCU가 DONE을 보낸다
 - j / l: 서보 각도 5도 감소 / 증가 (현재 각도를 화면에 표시)
 - r: 0 : 0 으로 초기화
@@ -57,8 +57,8 @@ def main() -> None:
     left = right = 0
     angle = ANGLE_INIT
     print(f"{args.port} @ {args.baud} 연결됨. "
-          "a = AI +1, d = 인간 +1, s = 램프 구동, j/l = 서보 -5/+5도, r = 초기화, q = 종료")
-    print(f"점수 {left} : {right}")
+          "a = 인간(왼쪽) +1, d = AI(오른쪽) +1, s = 램프 구동, j/l = 서보 -5/+5도, r = 초기화, q = 종료")
+    print(f"점수 인간 {left} : AI {right}")
     try:
         while True:
             key = read_key().lower()
@@ -82,8 +82,9 @@ def main() -> None:
                 left = right = 0
             else:
                 continue
-            mcu.send(f"SCORE {left} {right}")
-            print(f"점수 {left} : {right}")
+            # 프로토콜은 "SCORE <AI> <인간>" 순서. 화면에는 "인간 : AI"로 표시된다.
+            mcu.send(f"SCORE {right} {left}")
+            print(f"점수 인간 {left} : AI {right}")
     except (EOFError, KeyboardInterrupt):
         pass
     finally:
