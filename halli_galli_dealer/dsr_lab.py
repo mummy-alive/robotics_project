@@ -16,8 +16,8 @@ HOME = [0.0, 0.0, 90.0, 0.0, 90.0, 0.0]          # deg, same home as Week 8
 # (catches typos / wrong units before they reach the controller).
 # Class limits were: [(-100, 100), (-55, 55), (10, 150), (-100, 100), (0, 120), (-180, 180)]
 JOINT_LIMITS = [(-360, 360), (-360, 360), (-150, 150), (-360, 360), (-360, 360), (-360, 360)]
-MAX_VEL_J, MAX_ACC_J = 30.0, 60.0                # deg/s, deg/s^2
-MAX_VEL_L, MAX_ACC_L = 100.0, 200.0              # mm/s, mm/s^2
+MAX_VEL_J, MAX_ACC_J = 120.0, 240.0              # deg/s, deg/s^2 (dealer cap; class limit 30, 60 not used)
+MAX_VEL_L, MAX_ACC_L = 250.0, 500.0              # mm/s, mm/s^2 (dealer cap)
 MAX_STEP_MM = 150.0                              # one relative movel step
 
 

@@ -192,3 +192,29 @@ python3 dealer.py run                # + 터미널 3에서 source env.sh sim; ./
 | `dsr_lab.py` | 관절/속도 제한 (week11에서 복사) |
 | `dealer_positions.json` | 저장된 위치 |
 | `scripts/` | driver 실행, 연결 확인, 신호 보내기 |
+
+---
+
+## 4090 서버(Isaac Lab)에서 신호 받기
+
+노트북에서 rosbridge(9091)를 띄우고, 역방향 SSH 터널로 서버에 연결합니다.
+서버(team1 컨테이너)에서는 `ws://localhost:9091`이 노트북 rosbridge입니다.
+
+```bash
+# 노트북
+./driver.sh real                 # 터미널 1
+./dealer.sh run                  # 터미널 2
+./rosbridge.sh                   # 터미널 3
+./tunnel.sh                      # 터미널 4 (kwakjs 비밀번호 입력, 켜 둔 채로)
+```
+
+서버 Jupyter(team1)에서 신호 보내기:
+
+```python
+import roslibpy
+ros = roslibpy.Ros(host="localhost", port=9091); ros.run()
+deal = roslibpy.Topic(ros, "/dealer/deal", "std_msgs/String"); deal.advertise()
+status = roslibpy.Topic(ros, "/dealer/status", "std_msgs/String")
+status.subscribe(lambda m: print("dealer:", m["data"]))
+deal.publish(roslibpy.Message({"data": "A"}))   # "next" / "A" / "B" / "reset" / "status"
+```

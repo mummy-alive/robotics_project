@@ -115,14 +115,15 @@ class RobotIO(Node):
             self._joints = [deg[n] for n in names]
 
     def get_joints(self, timeout=5.0):
-        """Fresh joint angles (deg): drops the old value and waits for a new message."""
-        self._joints = None
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            rclpy.spin_once(self, timeout_sec=0.1)
-            if self._joints is not None:
-                return list(self._joints)
-        raise RuntimeError(f"{NS}/joint_states 수신 없음: driver가 켜져 있나요?")
+        """Joint angles (deg) asked straight from the controller.
+        /joint_states is not used: on the real robot it kept publishing HOME while the arm
+        was elsewhere (2026-12-03), which broke the start/arrival checks."""
+        from dsr_msgs2.srv import GetCurrentPosj
+        res = self.srv(GetCurrentPosj, "/aux_control/get_current_posj",
+                       GetCurrentPosj.Request(), timeout=timeout)
+        if not res.success or len(res.pos) < 6:
+            raise RuntimeError("get_current_posj 실패: driver가 켜져 있나요?")
+        return [float(v) for v in res.pos[:6]]
 
     def srv(self, srv_type, name, request, timeout=60.0):
         """Blocking service call with one cached client per service."""

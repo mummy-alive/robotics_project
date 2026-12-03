@@ -35,13 +35,13 @@ wait(2)
 
 
 def _goto(position):
-    """rACT|rGTO, position 0x00 (open) .. 0xFF (closed), speed 0x40, force 0x40."""
-    cmd = "\\x09\\x10\\x03\\xE8\\x00\\x03\\x06\\x09\\x00\\x00" + f"\\x{position:02X}" + "\\x40\\x40"
+    """rACT|rGTO, position 0x00 (open) .. 0xFF (closed), speed 0xC0, force 0x40."""
+    cmd = "\\x09\\x10\\x03\\xE8\\x00\\x03\\x06\\x09\\x00\\x00" + f"\\x{position:02X}" + "\\xC0\\x40"
     return (
         f'flange_serial_write(modbus_send_make(b"{cmd}"), port=2)\n'
         "wait(0.3)\n"
         "res, data = flange_serial_read(timeout=1, port=2)\n"
-        "wait(2)\n"
+        "wait(1)\n"          # was 2 s; gripper speed 0xC0 closes in well under 1 s
     )
 
 

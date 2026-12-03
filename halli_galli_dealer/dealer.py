@@ -19,11 +19,13 @@ One deal = press the dispenser (again if no card came out) -> pick the card
 Signal (run mode), from the main PC on the same ROS_DOMAIN_ID:
     /dealer/deal    std_msgs/String   "next"(또는 "") = 순서대로, "A" / "B" = 지정,
                                       "reset" = 다음 순서를 A로, "status" = 상태 보고
-    /dealer/status  std_msgs/String   ready / busy / dealing / done / failed / error
+    /dealer/status  std_msgs/String   ready / busy / dealing / placed / done / failed / error
+                                      (placed A = 카드를 놓은 순간, done A = HOME 복귀 후)
 
     ros2 topic pub --once /dealer/deal std_msgs/msg/String "{data: next}"
     ros2 topic echo /dealer/status
 """
+import time
 import argparse
 import sys
 
@@ -39,20 +41,21 @@ from gripper import Gripper
 # ==========================================
 # Configuration
 # ==========================================
-TRAVEL_VEL, TRAVEL_ACC = 20.0, 40.0     # between ABOVE positions / HOME
-SLOW_VEL, SLOW_ACC = 5.0, 10.0          # ABOVE <-> DOWN (press, pick, place)
+TRAVEL_VEL, TRAVEL_ACC = 60.0, 120.0    # between ABOVE positions / HOME
+SLOW_VEL, SLOW_ACC = 20.0, 40.0         # ABOVE <-> DOWN (press, pick, place)
 
 START_TOL = 1.0      # deg: robot must be this close to where we think it is
 TARGET_TOL = 0.5     # deg: arrival check
+ARRIVE_MARGIN_S = 5.0  # s: extra wait after the expected motion time
 MAX_PRESS = 3        # dispenser presses before giving up
 
 LIFT_MM = 100.0                       # after gripping: straight up (base Z) by this much
-LIFT_VEL, LIFT_ACC = 30.0, 60.0       # mm/s, mm/s^2
+LIFT_VEL, LIFT_ACC = 150.0, 300.0     # mm/s, mm/s^2
 LIFT_TOL_MM = 3.0                     # actual rise must match LIFT_MM within this
 
 # Added to joint 6 at the A/B poses, so the gripper turns the card while moving there.
 # Teach A/B without turning the gripper; 0 = no turn.
-PLACE_J6_OFFSET = 180.0
+PLACE_J6_OFFSET = 0
 PLACE_POSES = ("A_ABOVE", "A_DOWN", "B_ABOVE", "B_DOWN")
 
 PLAYERS = ("A", "B")
@@ -75,6 +78,7 @@ class Dealer(dc.RobotIO):
         self.pos = positions
         self.confirm = confirm          # True: operator types GO before each motion
         self.at = None                  # name of the pose we are at (None = unknown)
+        self.on_placed = None           # run mode: called with the player right after the card is released
         self.gripper = Gripper(self, dry=gripper_dry)
 
     # ---------- motion ----------
@@ -118,7 +122,14 @@ class Dealer(dc.RobotIO):
             self.at = None
             raise RuntimeError(f"MoveJoint -> {name} 실패")
 
-        err = dc.max_diff(self.get_joints(), target)
+        # MoveJoint can return before the motion ends: wait until the joints reach the target.
+        dist = dc.max_diff(q, target)
+        deadline = time.monotonic() + dist / vel + 2.0 * vel / acc + ARRIVE_MARGIN_S
+        while True:
+            err = dc.max_diff(self.get_joints(), target)
+            if err <= TARGET_TOL or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
         if err > TARGET_TOL:
             self.at = None
             raise RuntimeError(f"{name} 도착 오차 {err:.3f} deg")
@@ -151,6 +162,14 @@ class Dealer(dc.RobotIO):
         if not res.success:
             raise RuntimeError("MoveLine (lift) 실패")
 
+        # Same as movej: wait until the rise is reached (or time runs out) before checking.
+        deadline = time.monotonic() + dz / LIFT_VEL + 2.0 * LIFT_VEL / LIFT_ACC + ARRIVE_MARGIN_S
+        while True:
+            tcp1 = self.get_tcp()
+            if (tcp1 and abs(tcp1[2] - tcp0[2] - dz) <= LIFT_TOL_MM) or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
+        time.sleep(0.2)   # let it settle before the final reading
         tcp1 = self.get_tcp()
         rise = tcp1[2] - tcp0[2] if tcp1 else float("nan")
         side = max(abs(tcp1[0] - tcp0[0]), abs(tcp1[1] - tcp0[1])) if tcp1 else float("nan")
@@ -205,11 +224,12 @@ class Dealer(dc.RobotIO):
         self.lift(LIFT_MM, "PICK_LIFT")
 
     def place(self, player):
-        """Down -> half open (card released) -> up. Ends at <player>_ABOVE.
-        No full open here: pick() opens the gripper before the next card."""
+        """Down -> open (card released) -> up. Ends at <player>_ABOVE."""
         self.movej(f"{player}_ABOVE")
         self.movej(f"{player}_DOWN", slow=True)
         self.gripper.open()
+        if self.on_placed:
+            self.on_placed(player)
         self.movej(f"{player}_ABOVE", slow=True)
 
     def deal(self, player):
@@ -247,6 +267,7 @@ class Server:
         self.pending = None
         self.pub = dealer.create_publisher(String, "/dealer/status", 10)
         dealer.create_subscription(String, "/dealer/deal", self.on_deal, 10)
+        dealer.on_placed = lambda player: self.status(f"placed {player}")
 
     def status(self, text):
         print(f"[STATUS] {text}")
