@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from halligalli.hardware import DEFAULT_BAUD, SerialMcu
 
-ANGLE_INIT = 85  # 펌웨어의 ANGLE_INIT과 같아야 한다 (포트를 열면 보드가 리셋되어 이 각도가 된다)
+ANGLE_INIT = 82 # 펌웨어의 ANGLE_INIT과 같아야 한다 (포트를 열면 보드가 리셋되어 이 각도가 된다)
 ANGLE_STEP = 5
 
 try:

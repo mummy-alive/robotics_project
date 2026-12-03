@@ -26,7 +26,7 @@ const int LCD_COLS = 16;               // 2004 LCD면 20
 const char LCD_LABEL_LEFT[] = "AI";
 const char LCD_LABEL_RIGHT[] = "HUMAN";
 
-const int ANGLE_INIT = 85;          // 닫힘(대기) 각도
+const int ANGLE_INIT = 82;          // 닫힘(대기) 각도
 const int ANGLE_OPEN = 5;            // 열림 각도
 const unsigned long OPEN_HOLD_MS = 2000;     // 열린 채 유지하는 시간
 const unsigned long SERVO_TRAVEL_MS = 500;   // 닫힘 각도로 돌아가는 데 주는 시간 (이후 DONE)

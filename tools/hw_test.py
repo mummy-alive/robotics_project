@@ -43,8 +43,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="LCD / 서보 / 버튼 하드웨어 점검")
     parser.add_argument("--port", required=True, help="MCU 시리얼 포트 (예: COM5)")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD)
-    parser.add_argument("--angle", type=int, default=85,
-                        help="서보를 처음 켤 때의 각도 (기본 85 = 닫힘 각도)")
+    parser.add_argument("--angle", type=int, default=82,
+                        help="서보를 처음 켤 때의 각도 (기본 82 = 닫힘 각도)")
     args = parser.parse_args()
 
     mcu = SerialMcu(args.port, args.baud)
