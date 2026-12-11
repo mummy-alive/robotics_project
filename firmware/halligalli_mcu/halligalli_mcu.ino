@@ -5,6 +5,8 @@
 //   MCU -> PC : "DONE"       덤프 완료
 //   PC -> MCU : "DUMP"       덤프 모터 구동
 //   PC -> MCU : "SCORE a b"  LCD 점수 표시 갱신 (a = AI, b = 인간). 화면에는 "인간 : AI" 순으로 표시
+//   PC -> MCU : "LCD REFRESH" LCD만 다시 초기화하고 마지막 점수 표시 (응답: "LCD READY")
+//   PC -> MCU : "SERVO HOME" 펌웨어에 설정된 닫힘 각도로 이동 (응답: "ANGLE HOME")
 //   PC -> MCU : "SERVO n"    서보를 n도로 이동 (각도 조정용 테스트 명령)
 //
 // 배선 [가정]
@@ -35,8 +37,8 @@ const unsigned long SERVO_TRAVEL_MS = 500;   // 닫힘 각도로 돌아가는 �
 
 // 한쪽이 눌린 뒤 이 시간 동안은 두 버튼 모두 무시한다 (선착 판정).
 const unsigned long LOCKOUT_MS = 300;
-// 버튼이 이 시간 동안 계속 떼어져 있어야 다시 누름으로 인정한다 (채터링 방지).
-const unsigned long RELEASE_STABLE_MS = 30;
+// 누름과 해제 모두 이 시간 동안 입력이 유지되어야 인정한다.
+const unsigned long BUTTON_STABLE_MS = 30;
 
 // 서보 펄스 폭 [가정]: 0도 = 500us, 180도 = 2400us. 서보에 맞게 조정.
 const int SERVO_MIN_US = 500;
@@ -67,50 +69,70 @@ void servoBegin() {
 }
 
 // ---------------------------------------------------------------- 버튼
-// 선착 판정은 인터럽트에서 한다: 잠겨 있지 않을 때 먼저 들어온 하강 에지가 이긴다.
-volatile int8_t pendingPlayer = 0;        // 보낼 플레이어 (0이면 없음)
-volatile bool locked = false;             // 선착 확정 후 잠금
-volatile bool ready[2] = {true, true};    // 버튼이 떼어진 것이 확인된 상태인가
+// 인터럽트는 하강 에지의 순서를 기록하고, 루프가 실제로 유지된 입력인지 확인한다.
+volatile uint32_t edgeNumber = 0;
+volatile uint32_t latestEdge[2] = {0, 0};
+
+struct ButtonState {
+  bool rawPressed;
+  bool pressed;
+  unsigned long rawSince;
+  uint32_t lastEdge;
+};
+
+ButtonState buttons[2];
+bool locked = false;
 
 unsigned long lockStart = 0;
-unsigned long highSince[2] = {0, 0};
 
 void IRAM_ATTR onPress(int index) {
-  if (!ready[index]) return;   // 채터링 또는 아직 안 뗀 버튼
-  ready[index] = false;        // 떼어진 것이 확인될 때까지 다시 인정하지 않는다
-  if (locked) return;          // 간발의 차로 늦은 쪽
-  locked = true;
-  pendingPlayer = index + 1;
+  edgeNumber = edgeNumber + 1;
+  latestEdge[index] = edgeNumber;
 }
 
 void IRAM_ATTR onPress1() { onPress(0); }
 void IRAM_ATTR onPress2() { onPress(1); }
 
+void buttonsBegin() {
+  for (int i = 0; i < 2; i++) {
+    pinMode(BUTTON_PINS[i], INPUT_PULLUP);
+    bool pressed = digitalRead(BUTTON_PINS[i]) == LOW;
+    buttons[i] = {pressed, pressed, millis(), 0};
+  }
+  attachInterrupt(digitalPinToInterrupt(BUTTON_PINS[0]), onPress1, FALLING);
+  attachInterrupt(digitalPinToInterrupt(BUTTON_PINS[1]), onPress2, FALLING);
+}
+
 void buttonsUpdate() {
-  unsigned long now = millis();
+  const unsigned long now = millis();
+  if (locked && now - lockStart >= LOCKOUT_MS) locked = false;
 
   noInterrupts();
-  int8_t player = pendingPlayer;
-  pendingPlayer = 0;
+  const uint32_t edges[2] = {latestEdge[0], latestEdge[1]};
   interrupts();
-  if (player != 0) {
-    Serial.print('B');
-    Serial.println(player);
-    lockStart = now;
-  } else if (locked && now - lockStart >= LOCKOUT_MS) {
-    locked = false;
+
+  int winner = -1;
+  for (int i = 0; i < 2; i++) {
+    ButtonState &button = buttons[i];
+    const bool rawPressed = digitalRead(BUTTON_PINS[i]) == LOW;
+    if (rawPressed != button.rawPressed || edges[i] != button.lastEdge) {
+      button.rawPressed = rawPressed;
+      button.rawSince = now;
+      button.lastEdge = edges[i];
+    }
+    if (rawPressed == button.pressed || now - button.rawSince < BUTTON_STABLE_MS) continue;
+    button.pressed = rawPressed;
+    if (!rawPressed) continue;
+    if (winner < 0 || static_cast<int32_t>(button.lastEdge - buttons[winner].lastEdge) < 0) {
+      winner = i;
+    }
   }
 
-  for (int i = 0; i < 2; i++) {
-    if (ready[i]) continue;
-    if (digitalRead(BUTTON_PINS[i]) == LOW) {
-      highSince[i] = 0;
-    } else if (highSince[i] == 0) {
-      highSince[i] = now | 1;  // 0은 "아직 안 떼어짐" 표시로 쓴다
-    } else if (now - highSince[i] >= RELEASE_STABLE_MS) {
-      highSince[i] = 0;
-      ready[i] = true;
-    }
+  if (!locked && winner >= 0) {
+    locked = true;
+    lockStart = now;
+    Serial.print('B');
+    Serial.println(winner + 1);
   }
 }
 
@@ -146,6 +168,7 @@ const uint8_t LCD_EN = 0x04;
 const uint8_t LCD_BACKLIGHT = 0x08;
 
 uint8_t lcdAddr = 0;  // 0이면 LCD를 찾지 못함
+bool lcdWriteFailed = false;
 
 bool i2cPresent(uint8_t addr) {
   Wire.beginTransmission(addr);
@@ -155,7 +178,7 @@ bool i2cPresent(uint8_t addr) {
 void lcdExpanderWrite(uint8_t data) {
   Wire.beginTransmission(lcdAddr);
   Wire.write(data | LCD_BACKLIGHT);
-  Wire.endTransmission();
+  if (Wire.endTransmission() != 0) lcdWriteFailed = true;
 }
 
 void lcdWriteNibble(uint8_t data) {  // 상위 4비트 = 데이터, 하위 = RS
@@ -275,11 +298,7 @@ bool lcdBegin(bool report) {
     if (report) Serial.println("LCD NOT FOUND");
     return false;
   }
-  if (report) {
-    Serial.print("LCD 0x");
-    Serial.println(lcdAddr, HEX);
-  }
-
+  lcdWriteFailed = false;
   // HD44780 4비트 모드 초기화 순서
   delay(50);
   lcdWriteNibble(0x30); delay(5);
@@ -297,14 +316,26 @@ bool lcdBegin(bool report) {
            (int)(LCD_COLS - strlen(LCD_LABEL_RIGHT)), LCD_LABEL_LEFT, LCD_LABEL_RIGHT);
   lcdPrintRow(0, row);
   lcdDrawScore();
+  if (lcdWriteFailed) {
+    lcdAddr = 0;
+    if (report) Serial.println("LCD WRITE FAILED");
+    return false;
+  }
+  if (report) {
+    Serial.print("LCD 0x");
+    Serial.println(lcdAddr, HEX);
+  }
   return true;
 }
 
 void lcdShowScore(int ai, int human) {
   lcdAi = ai;
   lcdHuman = human;
-  if (lcdAddr == 0) lcdBegin(false);  // 못 찾은 상태였으면 다시 찾는다 (성공하면 점수까지 그린다)
-  else lcdDrawScore();
+  if (lcdAddr != 0 && !lcdWriteFailed) {
+    lcdDrawScore();
+    if (!lcdWriteFailed) return;
+  }
+  lcdBegin(false);
 }
 
 // ---------------------------------------------------------------- 시리얼 수신
@@ -319,6 +350,18 @@ void serialUpdate() {
       int left, right;
       if (strcmp(lineBuf, "DUMP") == 0) dumpStart();
       else if (sscanf(lineBuf, "SCORE %d %d", &left, &right) == 2) lcdShowScore(left, right);
+      else if (strcmp(lineBuf, "LCD REFRESH") == 0) {
+        if (dumpPhase == DUMP_IDLE) Serial.println(lcdBegin(true) ? "LCD READY" : "LCD ERROR");
+        else Serial.println("LCD BUSY");
+      }
+      else if (strcmp(lineBuf, "SERVO HOME") == 0) {
+        if (dumpPhase == DUMP_IDLE) {
+          servoWrite(ANGLE_INIT);
+          Serial.println("ANGLE HOME");
+        } else {
+          Serial.println("BUSY");
+        }
+      }
       else if (sscanf(lineBuf, "SERVO %d", &left) == 1) {
         // 각도 조정용 테스트 명령. 덤프 동작 중에는 무시한다.
         if (dumpPhase == DUMP_IDLE) {
@@ -341,9 +384,7 @@ void serialUpdate() {
 void setup() {
   Serial.begin(115200);
   servoBegin();
-  for (int i = 0; i < 2; i++) pinMode(BUTTON_PINS[i], INPUT_PULLUP);
-  attachInterrupt(digitalPinToInterrupt(BUTTON_PINS[0]), onPress1, FALLING);
-  attachInterrupt(digitalPinToInterrupt(BUTTON_PINS[1]), onPress2, FALLING);
+  buttonsBegin();
 
   // 서보가 대기 각도로 가는 동안은 전압이 흔들리므로, 멈춘 뒤에 LCD를 찾는다.
   delay(SERVO_TRAVEL_MS);

@@ -3,3 +3,14 @@ __pycache__/
 .venv/
 .vscode/
 build/
+
+# Runtime output and station-local state
+.DS_Store
+.run/
+*.sqlite3
+*.sqlite3-*
+*.log
+*.mp4
+arduino/firmware-backups/
+/recordings/
+/card-layout.json

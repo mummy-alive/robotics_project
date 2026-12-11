@@ -21,13 +21,17 @@ Signal (run mode), from the main PC on the same ROS_DOMAIN_ID:
                                       "reset" = 다음 순서를 A로, "status" = 상태 보고
     /dealer/status  std_msgs/String   ready / busy / dealing / placed / done / failed / error
                                       (placed A = 카드를 놓은 순간, done A = HOME 복귀 후)
+    /halli/dealer_event  std_msgs/String   Open with game_id, deal_seq and slot in Judge mode
 
     ros2 topic pub --once /dealer/deal std_msgs/msg/String "{data: next}"
     ros2 topic echo /dealer/status
 """
 import time
 import argparse
+import json
 import sys
+from urllib.parse import quote
+from urllib.request import urlopen
 
 import rclpy
 from rclpy.signals import SignalHandlerOptions
@@ -223,16 +227,18 @@ class Dealer(dc.RobotIO):
         self.gripper.close()
         self.lift(LIFT_MM, "PICK_LIFT")
 
-    def place(self, player):
-        """Down -> open (card released) -> up. Ends at <player>_ABOVE."""
+    def place(self, player, on_open=None):
+        """Lower the card, release it, then retreat to <player>_ABOVE."""
         self.movej(f"{player}_ABOVE")
         self.movej(f"{player}_DOWN", slow=True)
         self.gripper.open()
         if self.on_placed:
             self.on_placed(player)
+        if on_open is not None and not self.gripper.dry:
+            on_open()
         self.movej(f"{player}_ABOVE", slow=True)
 
-    def deal(self, player):
+    def deal(self, player, on_open=None):
         """One full deal from HOME back to HOME. Returns True if a card was placed."""
         if self.at != "HOME":
             raise RuntimeError("배분은 HOME에서만 시작")
@@ -242,7 +248,7 @@ class Dealer(dc.RobotIO):
             self.home()
             return False
         self.pick()
-        self.place(player)
+        self.place(player, on_open=on_open)
         self.home()
         return True
 
@@ -259,13 +265,18 @@ class Dealer(dc.RobotIO):
 # ==========================================
 
 class Server:
-    def __init__(self, dealer):
+    def __init__(self, dealer, judge_url=None, game_id=None):
         self.d = dealer
+        self.game_id = game_id
+        self.judge_status = (f"{judge_url.rstrip('/')}/v1/games/{quote(game_id, safe='')}"
+                             if game_id else None)
         self.next_player = "A"
         self.busy = False
         self.error = None
         self.pending = None
+        self.last_release_seq = 0
         self.pub = dealer.create_publisher(String, "/dealer/status", 10)
+        self.open_pub = dealer.create_publisher(String, "/halli/dealer_event", 10) if game_id else None
         dealer.create_subscription(String, "/dealer/deal", self.on_deal, 10)
         dealer.on_placed = lambda player: self.status(f"placed {player}")
 
@@ -285,7 +296,7 @@ class Server:
             self.next_player = "A"
             self.report()
         elif cmd.upper() in PLAYERS or cmd.lower() in ("", "next"):
-            self.pending = cmd.upper() if cmd.upper() in PLAYERS else self.next_player
+            self.pending = cmd.upper() or "NEXT"
         else:
             self.status(f"unknown command '{cmd}'")
 
@@ -295,17 +306,45 @@ class Server:
         else:
             self.status(f"{'busy' if self.busy else 'ready'} next={self.next_player}")
 
+    def plan_deal(self, command):
+        if self.judge_status is None:
+            return (self.next_player if command == "NEXT" else command), None
+        with urlopen(self.judge_status, timeout=2.0) as response:
+            state = json.load(response)
+        cycle = state["dealer"]
+        if cycle is None or cycle["status"] != "ready" or state["gate"] or state["review"]:
+            raise ValueError("4090 Judge의 배분 준비를 기다립니다.")
+        if cycle["deal_seq"] <= self.last_release_seq:
+            raise ValueError("이미 배분한 카드의 Open 수신을 기다립니다.")
+        if self.open_pub.get_subscription_count() == 0:
+            raise ValueError("딜러 Open 이벤트를 받을 ROS 브리지를 기다립니다.")
+        player = cycle["slot"]
+        if command not in ("NEXT", player):
+            raise ValueError(f"4090 Judge가 기다리는 슬롯은 {player}입니다.")
+        return player, cycle
+
+    def publish_open(self, cycle):
+        self.open_pub.publish(String(data=json.dumps({"event": "Open", "game_id": self.game_id,
+                                                      "deal_seq": cycle["deal_seq"], "slot": cycle["slot"]})))
+        self.last_release_seq = cycle["deal_seq"]
+
     def spin(self):
         self.report()
         while rclpy.ok():
             rclpy.spin_once(self.d, timeout_sec=0.1)
             if self.pending is None:
                 continue
-            player, self.pending = self.pending, None
+            command, self.pending = self.pending, None
+            try:
+                player, cycle = self.plan_deal(command)
+            except (OSError, ValueError, KeyError) as e:
+                self.status(f"waiting: {e}")
+                continue
             self.busy = True
             self.status(f"dealing {player}")
+            on_open = None if cycle is None else lambda: self.publish_open(cycle)
             try:
-                ok = self.d.deal(player)
+                ok = self.d.deal(player, on_open=on_open)
             except Exception as e:
                 # no automatic retry: the operator checks the robot and restarts
                 self.error = str(e)
@@ -368,12 +407,16 @@ def main():
     ap.add_argument("--no-gripper", action="store_true", help="그리퍼 명령을 출력만 함")
     ap.add_argument("--no-go", action="store_true",
                     help="동작마다 GO를 묻지 않고 이어서 실행 (카드 확인 질문은 그대로)")
+    ap.add_argument("--judge-game-id", help="run: Mac과 브리지에서 지정한 게임 ID")
+    ap.add_argument("--judge-url", default="http://127.0.0.1:18011", help="run: 4090 Judge SSH 터널 URL")
     args = ap.parse_args()
 
     if args.mode == "action" and args.arg not in NEEDS:
         ap.error(f"action: {' | '.join(NEEDS)}")
     if args.mode == "goto" and args.arg not in dc.NAMES:
         ap.error(f"goto: {' | '.join(dc.NAMES)}")
+    if args.judge_game_id and args.mode != "run":
+        ap.error("--judge-game-id는 run에서 사용합니다.")
 
     positions = apply_place_rotation(dc.load())
     if PLACE_J6_OFFSET:
@@ -426,7 +469,7 @@ def main():
 
         elif args.mode == "run":
             print("\n배분 신호 대기 중: /dealer/deal  (Ctrl+C 종료)")
-            Server(d).spin()
+            Server(d, args.judge_url, args.judge_game_id).spin()
 
     except KeyboardInterrupt:
         print("\nCtrl+C")

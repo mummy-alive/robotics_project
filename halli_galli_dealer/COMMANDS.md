@@ -146,6 +146,28 @@ ros2 topic echo /dealer/status       # 결과 보기
 
 `error`가 오면 더 이상 배분하지 않습니다. 로봇 상태를 확인하고 `dealer.py run`을 다시 실행합니다.
 
+### 4090 Judge 연동
+
+Mac과 갤럭시북에서 각각 4090의 Judge 포트 `8011`을 로컬 `18011`로 SSH 포워딩합니다.
+Mac의 `halli-game play`에는 `--judge-url http://127.0.0.1:18011 --ros-dealer --game-id halli-match`를 추가합니다.
+갤럭시북에서 두 터미널을 열고 아래 명령을 각각 실행합니다. 두 터미널의 ROS 도메인은 딜러 드라이버와 일치해야 합니다.
+
+```bash
+# 갤럭시북 브리지 터미널, halli_galli_dealer 안에서 실행
+source ./env.sh
+python3 ../halli_dealer_bridge.py --game-id halli-match
+```
+
+```bash
+# 갤럭시북 딜러 터미널, 같은 디렉터리에서 실행
+./dealer.sh run --judge-game-id halli-match
+```
+
+기존 `./deal.sh next`로 배분을 요청하면 딜러가 Judge의 대기 슬롯과 순번을 읽습니다.
+그리퍼 열기가 카드 투입 위치에서 끝나면 `/halli/dealer_event` (`std_msgs/String`)로
+`{"event":"Open","game_id":"halli-match","deal_seq":1,"slot":"A"}`를 발행합니다.
+Mac은 이 신호를 확인한 뒤 카드를 판독합니다. 게이트가 닫히고 MCU가 `DONE`을 보낸 뒤 새 배분을 준비합니다.
+
 ## 6. 에뮬레이터 (로봇 없이)
 
 ```bash

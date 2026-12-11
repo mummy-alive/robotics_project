@@ -1,0 +1,6 @@
+-r requirements.txt
+numpy
+opencv-python-headless
+Pillow
+huggingface-hub
+lerobot[feetech] @ git+https://github.com/huggingface/lerobot.git@d490e472a5d1a207cfe0255caaaf74b6d66e4656

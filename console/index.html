@@ -1,0 +1,12 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="application-name" content="halli-console-app"><meta name="console-key" content="__TOKEN__"><title>Halli Lab · 게임 관제 콘솔</title><link rel="stylesheet" href="/style.css"></head><body>
+<header><div class="brand"><span class="logo"><i></i><i></i><i></i><i></i></span>Halli Lab</div><span class="divider"></span><span class="topsub">로봇 게임 콘솔</span><div class="right"><span id="link" class="pill">콘솔 연결 중</span><time id="clock">--:--:--</time></div></header>
+<main><div class="pagehead"><div><div class="over">CONTROL ROOM</div><h1>할리갈리 관제 콘솔</h1></div><button id="start" disabled>▶　게임 시작</button></div>
+<section id="notice" class="notice" aria-live="polite"><b>연결 확인 중</b><span>센서 응답을 기다리고 있어요.</span></section>
+<div class="layout"><section class="panel twin"><div class="panelhead"><h2><span class="icon">⬡</span>게임 디지털 트윈</h2><div class="tabs"><button data-view="twin" class="sel">트윈</button><button data-view="cam">실물 카메라</button></div></div>
+<div id="viewport"><canvas id="scene" aria-label="두산 6축 피드백과 A·B 슬롯을 표시하는 회전 가능한 게임 테이블"></canvas><img id="camera" hidden alt="실시간 게임 테이블"><div class="vp-top"><span id="viewtag">●　ISOMETRIC</span><span id="feedrate">관절 피드백 대기</span></div><div class="vp-bottom"><span id="gesture">드래그로 회전　·　휠로 확대</span><button id="reset" title="시점 초기화">⟲</button></div></div>
+<div class="joints" id="axes"></div></section>
+<section class="panel connections"><div class="panelhead"><h2><span class="icon">⌁</span>장치 연결</h2><span class="sub">NO-MCU</span></div><div id="devices"></div></section></div>
+<div class="lower"><section class="panel"><div class="panelhead"><h2>게임 상태</h2><span class="sub" id="phase"></span></div><div class="scores"><div><small>AI 점수</small><strong id="ai">0</strong></div><div><small>사람 점수</small><strong id="human">0</strong></div><div><small>배분 차례</small><strong id="turn">—</strong></div></div><div class="cards"><div><b>A</b><span id="cardA">확인 중</span></div><div><b>B</b><span id="cardB">확인 중</span></div></div><div class="verification"><span id="registration"></span><span id="outlet"></span></div></section>
+<section class="panel"><div class="panelhead"><h2>이벤트 로그</h2><span class="sub" id="eventCount"></span></div><ol id="events"></ol></section></div>
+<footer><span>HALLI LAB　/　LOCAL CONSOLE</span><span>판정 엔진　OpenCV · 같은 모양의 합 5</span></footer></main>
+<script src="/app.js"></script></body></html>

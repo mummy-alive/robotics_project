@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+"""Send one recorded button press to a local process with open motor connections."""
+
+from contextlib import ExitStack
+from fcntl import LOCK_EX, LOCK_NB, flock
+from hashlib import blake2s
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+from socketserver import StreamRequestHandler, ThreadingMixIn, UnixStreamServer
+import stat
+import subprocess
+import sys
+from threading import Event, Lock, Thread
+from time import monotonic, sleep
+from unicodedata import normalize
+
+
+PROJECT = Path(__file__).resolve().parent
+PROJECT_KEY = blake2s(os.fsencode(normalize("NFC", str(PROJECT))), digest_size=5).hexdigest()
+RUN = Path("/private/tmp") / f"gray-button-{os.getuid()}-{PROJECT_KEY}"
+ADDRESS = RUN / "control.sock"
+LOG = RUN / "server.log"
+PYTHON = Path.home() / "miniforge3/envs/lerobot/bin/python"
+START_STATUS_TIMEOUT = 3
+
+
+class ListenerUnavailable(ConnectionError):
+    """The connection failed before a command could be sent."""
+
+
+def runtime_directory():
+    RUN.mkdir(mode=0o700, exist_ok=True)
+    info = RUN.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError(f"실행 디렉터리의 소유자 또는 권한을 확인해 주세요. {RUN}")
+
+
+def request(action, timeout=10):
+    runtime_directory()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(timeout)
+        try:
+            connection.connect(str(ADDRESS))
+        except (FileNotFoundError, ConnectionRefusedError) as exc:
+            raise ListenerUnavailable("버튼 명령 대기 프로세스에 연결할 수 없어요.") from exc
+        connection.sendall(action.encode("ascii") + b"\n")
+        with connection.makefile("rb") as stream:
+            message = stream.readline(8192)
+        if not message:
+            raise RuntimeError("대기 프로세스에서 응답을 받지 못했어요.")
+        return json.loads(message)
+
+
+def start(status_command):
+    timeout = 8 if status_command == "standby" else START_STATUS_TIMEOUT
+    try:
+        return request(status_command, timeout)
+    except ListenerUnavailable:
+        pass
+    if not PYTHON.is_file():
+        raise RuntimeError(f"LeRobot 환경의 Python이 없어요. {PYTHON}")
+    with LOG.open("a+", encoding="utf-8") as output:
+        offset = output.tell()
+        process = subprocess.Popen(
+            [str(PYTHON), "-B", str(Path(__file__).resolve()), "serve"],
+            cwd=PROJECT, stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True,
+        )
+    deadline = monotonic() + 9
+    while monotonic() < deadline:
+        try:
+            return request(status_command, timeout)
+        except ListenerUnavailable:
+            if process.poll() is not None:
+                with LOG.open(encoding="utf-8") as output:
+                    output.seek(offset)
+                    raise RuntimeError(output.read().strip() or "대기 프로세스가 종료됐어요.")
+            sleep(.05)
+    process.terminate()
+    raise RuntimeError(f"버튼 대기 프로세스가 준비되지 않았어요. {LOG}")
+
+
+class LocalServer(ThreadingMixIn, UnixStreamServer):
+    def __init__(self, dispatch):
+        self.dispatch = dispatch
+        super().__init__(str(ADDRESS), CommandHandler)
+
+
+class CommandHandler(StreamRequestHandler):
+    timeout = 1
+
+    def handle(self):
+        try:
+            command = self.rfile.readline(64).strip().decode("ascii")
+            received = monotonic()
+            result = self.server.dispatch(command, received)
+        except (KeyError, OSError, RuntimeError, ValueError) as exc:
+            result = dict(ok=False, message=str(exc))
+        try:
+            self.wfile.write(json.dumps(result, ensure_ascii=False).encode("utf-8") + b"\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def serve():
+    import button_motion as robot
+    import gray_action as gray
+    import paired_button_action as paired
+
+    runtime_directory()
+    standby_profiles = paired.load()
+    guard = os.open(PROJECT, os.O_RDONLY)
+    try:
+        try:
+            flock(guard, LOCK_EX | LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("다른 프로세스가 로봇 팔을 사용 중이에요.") from exc
+        with ExitStack() as arms:
+            sessions = {}
+            transaction = Lock()
+            closing = Event()
+
+            def connect(color):
+                arm = robot.ARMS["red" if color == "red" else "green"]
+                device = robot.find_arm(arm)
+                with ExitStack() as setup:
+                    bus = setup.enter_context(robot.motion.open_bus(device["port"]))
+                    if color in standby_profiles:
+                        profile = standby_profiles[color]
+                        paired.check_device(bus, device, arm, profile)
+
+                        def status():
+                            pose = paired.check_standby(bus, profile)
+                            message = f"{arm.label} 팔이 지정한 대기 자세를 유지 중"
+                            detail = "버튼 동작 준비됨" if profile.get("stroke") or profile.get("guided") else "누름 깊이 확인 중"
+                            return f"{message} · {detail}", pose
+
+                        def press(received):
+                            return paired.press(bus, color, profile, received)
+
+                        def park():
+                            return paired.park(bus, color, profile)
+                    elif color == "gray":
+                        clip, profile = gray.load_action()
+                        if profile is None:
+                            raise ValueError("회색 버튼의 모터 동작이 저장돼 있지 않아요.")
+                        gray.check_device(bus, device, clip, profile)
+
+                        def status():
+                            pose = gray.check_standby(bus, profile)
+                            return "준비됨 · 초록 팔 USB 연결 유지 중", pose
+
+                        def press(received):
+                            return gray.play_saved(bus, profile, Event(), received_at=received)
+
+                        def park():
+                            return gray.park_saved(bus, profile)
+                    else:
+                        clip, _ = robot.load_recording("red", device)
+                        robot.check_position_mode(bus, device, arm)
+                        limits = robot.read_limits(bus)
+
+                        def red_plan():
+                            pose = robot.full_replay.read_pose(bus)
+                            _, track, cleared = robot.prepare_replay(clip, limits, pose, device, arm)
+                            return pose, track, cleared
+
+                        def status():
+                            pose, track, _ = red_plan()
+                            if (robot.at_ready_pose(pose, track, limits, arm)
+                                    and set(arm.actuators).issubset(robot.enabled_joints(bus))):
+                                return "준비됨 · 빨간 팔 USB 연결 유지 중", pose
+                            return "빨간 팔 연결됨 · 실행 시 녹화된 대기 자세부터 맞춰요.", pose
+
+                        def press(received):
+                            pose, track, cleared = red_plan()
+                            robot.play_or_park(bus, limits, pose, track, cleared, arm,
+                                               press=True, cancelled=Event())
+                            return (f"빨간 버튼 동작 완료 · 대기 자세 복귀 확인"
+                                    f" · 총 {monotonic()-received:.2f}초")
+
+                        def park():
+                            pose, track, cleared = red_plan()
+                            robot.play_or_park(bus, limits, pose, track, cleared, arm,
+                                               press=False, cancelled=Event())
+                            return robot.full_replay.read_pose(bus)
+                    stack = arms.enter_context(setup.pop_all())
+                sessions[color] = device["port"], stack, status, press, park
+                return sessions[color]
+
+            def close_session(color):
+                session = sessions.pop(color, None)
+                if session is not None:
+                    session[1].close()
+
+            def active_session(color):
+                session = sessions.get(color)
+                if session is not None and not Path(session[0]).exists():
+                    close_session(color)
+                    session = None
+                return session or connect(color)
+
+            def read_status(color):
+                for attempt in range(2):
+                    try:
+                        _, _, status, _, _ = active_session(color)
+                        return status()
+                    except ConnectionError:
+                        close_session(color)
+                        if attempt:
+                            raise
+
+            def dispatch(command, received):
+                action, _, color = command.partition("-")
+                color = color or "gray"
+                if action not in ("status", "press", "standby", "stop") or color not in ("gray", "red"):
+                    raise ValueError("지원하는 명령은 status, standby, press, stop이에요.")
+                if closing.is_set():
+                    raise RuntimeError("버튼 대기 프로세스를 종료 중이에요.")
+                if not transaction.acquire(blocking=False):
+                    return dict(ok=action == "status", message="버튼 동작 중이에요.")
+                try:
+                    if action == "stop":
+                        stop()
+                        return dict(ok=True, message="버튼 대기를 종료했어요.")
+                    if action == "standby":
+                        red = active_session("red")
+                        gray_session = active_session("gray")
+                        red_pose = red[4]()
+                        gray_pose = gray_session[4]()
+                        return dict(ok=True, message="두 팔이 저장된 버튼 위 대기 자세에 있어요.",
+                                    red=red_pose, gray=gray_pose)
+                    if action == "status":
+                        message, pose = read_status(color)
+                        return dict(ok=True, message=message, pid=os.getpid(), pose=pose)
+                    try:
+                        _, _, _, press, _ = active_session(color)
+                        return dict(ok=True, message=press(received))
+                    except ConnectionError:
+                        close_session(color)
+                        raise
+                finally:
+                    transaction.release()
+
+            ADDRESS.unlink(missing_ok=True)
+            with LocalServer(dispatch) as server:
+                def stop():
+                    closing.set()
+                    Thread(target=server.shutdown, daemon=True).start()
+
+                signal.signal(signal.SIGTERM, lambda *_: stop())
+                print("버튼 명령 대기 중", flush=True)
+                try:
+                    server.serve_forever(poll_interval=.05)
+                finally:
+                    ADDRESS.unlink(missing_ok=True)
+    finally:
+        os.close(guard)
+
+
+def main():
+    argv = sys.argv[1:]
+    color = "gray"
+    if argv[:1] == ["--red"]:
+        color, argv = "red", argv[1:]
+    command = "".join("".join(argv).split()).rstrip(".!?")
+    labels = {"gray": ("회색",), "red": ("빨간", "빨간색", "빨강")}
+    for target, names in labels.items():
+        if any(command == f"{name}버튼{particle}{verb}" for name in names
+               for particle in ("", "을") for verb in ("눌러", "눌러줘", "눌러봐")):
+            color, command = target, "press"
+            break
+    suffix = "-red" if color == "red" else ""
+    try:
+        if command == "serve":
+            if Path(sys.executable).parent != PYTHON.parent:
+                os.execv(str(PYTHON), [str(PYTHON), "-B", str(Path(__file__).resolve()), "serve"])
+            serve()
+            return 0
+        if command == "start":
+            result = start("status"+suffix)
+        elif command in ("standby", "대기", "대기모드"):
+            result = start("standby")
+        elif command == "status":
+            result = request("status"+suffix)
+        elif command == "press":
+            try:
+                result = request("press"+suffix)
+            except ListenerUnavailable:
+                result = start("status"+suffix)
+                if result["ok"]:
+                    result = request("press"+suffix)
+        elif command == "stop":
+            result = request(command)
+        else:
+            raise ValueError("사용법 · ./gray-button 또는 ./red-button 뒤에 start, status, standby, press, stop")
+        print(result["message"], file=sys.stdout if result["ok"] else sys.stderr)
+        return 0 if result["ok"] else 1
+    except ListenerUnavailable as exc:
+        program = "red-button" if color == "red" else "gray-button"
+        print(f"오류 · ./{program} start로 대기 모드를 켜 주세요. {exc}", file=sys.stderr)
+    except TimeoutError:
+        print("오류 · 응답이 늦었어요. 다시 누르기 전에 status 명령으로 상태를 확인해 주세요.", file=sys.stderr)
+    except (KeyError, OSError, RuntimeError, ValueError) as exc:
+        print(f"오류 · {exc}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
