@@ -1,0 +1,82 @@
+# 팀 작업대에서 nojudge 실행하기
+
+이 모드는 두산, SO-101과 게이트를 실제로 작동시킵니다. 서버 채점 없이 상단 카메라로 판정합니다. 첫 실행자는 [오프라인 데모](README.md)부터 실행하세요.
+
+**실기 재개 전 확인 사항** — 레버 보정 중 두산 보호정지 5.7060이 발생했습니다. 장비 담당자가 원인을 점검하고 정상 복구와 레버 경로 검증을 마칠 때까지 실기 명령을 실행하지 마세요. 레버를 누른 자세에서 배분을 다시 시작할 수 없습니다. [두산 충돌 감지 안내](https://robotics.doosan.com/hc/en-us/articles/17721614996623-Collision-Detected-by-Safety-Controller)를 참고하세요.
+
+## 1. 준비할 환경
+
+| 구성 | 이 브랜치가 기대하는 환경 |
+| --- | --- |
+| Mac | Python 3.12, [Mac 의존성](requirements-mac.txt), 카메라 사용 권한과 AVFoundation을 지원하는 FFmpeg, Lima의 `limactl` |
+| 카메라 | Innomaker-U20CAM-720P 상단 카메라 1280×720. 기본 nojudge에 RealSense와 외부 GPU는 필요하지 않음 |
+| 빨간 팔 | SO-101, LeRobot 모터 보정 파일 `~/.cache/huggingface/lerobot/calibration/robots/so_follower/follower_red.json`, 저장된 버튼 대기 자세 및 누름 궤적 |
+| 게이트 | [ESP32 스케치](firmware/halligalli_mcu/halligalli_mcu.ino), 115200 baud, 기본 포트 `/dev/cu.usbserial-0001`. 이 작업대는 닫힘 91°, 열림 5° 사용 |
+| 두산 | M0609, Robotiq 2F-85, Lima 인스턴스 `halli-doosan`, ROS 2 Humble, 두산 드라이버와 `dsr_msgs2`, 네임스페이스 `dsr01`, ROS_DOMAIN_ID=76 |
+
+기존 작업대에서는 검증된 LeRobot 환경을 지정하세요. 새 환경이라면 데모 환경과 분리해 `python -m pip install -r requirements-mac.txt`로 설치한 뒤 그 환경의 Python을 지정하세요. `FFMPEG`를 지정하지 않으면 Python 실행 파일과 같은 폴더에서 찾습니다.
+
+```sh
+export LEROBOT_PYTHON="$HOME/miniforge3/envs/lerobot/bin/python"
+export FFMPEG="$(dirname "$LEROBOT_PYTHON")/ffmpeg"
+```
+
+## 2. 같은 작업대의 보정 자료 옮기기
+
+새 복제본 루트에서 원래 작업 폴더를 지정합니다. 원본 폴더에는 `card-layout.json`과 `recordings/`가 있어야 합니다.
+
+```sh
+./halli-game station-files --copy-from "/path/to/original-project"
+./halli-game station-files
+```
+
+[station_files.py](station_files.py)는 필요한 24개 파일만 복사합니다. 같은 이름으로 다른 내용이 있으면 덮어쓰지 않습니다. 카메라 기준 목록과 파일 해시, 상단 영상 설정, 빨간 팔의 대기 데이터 및 판독기 초기화를 확인합니다. 장비를 열거나 제어권을 요청하지 않습니다. 이 파일들은 Git에서 제외됩니다.
+
+LeRobot 개별 모터 보정과 Lima 내부의 티칭 좌표는 별도로 관리합니다. 다른 작업대에는 기존 좌표를 그대로 적용하지 마세요. 특히 레버 깊이, 고정 가이드, 그리퍼 TCP, 트레이 위치와 버튼 누름 깊이는 설치에 따라 달라집니다. 모서리 집기는 검증된 형태로 제한됩니다. 실험용 `hold_z_card.py`와 `corner_*` 분석 결과만으로 모든 모서리 상태를 처리할 수 있다고 가정하지 마세요.
+
+## 3. 실물 연결과 배분
+
+장비 담당자가 현장 접근을 통제하고 비상정지 수단, 두 팔의 이동 경로, 케이블, 레버, 트레이와 배출구를 확인합니다. 체결 상태와 보정값을 확인하고, 빨간 팔은 저장된 버튼 대기 자세, 두산은 티칭된 HOME 또는 PRESS_AWAY, 새 배분은 출구가 빈 상태에서 시작합니다.
+
+- Lima 내부의 `~/halli-demo/halli_galli_dealer`에 [딜러 모듈](halli_galli_dealer/)과 현장 티칭 파일을 준비합니다. 기존 티칭 파일을 덮어쓰지 마세요. [드라이버 설정](halli_galli_dealer/COMMANDS.md)을 확인하세요. 이 브랜치는 Mac의 최신 `lima_deal_one.py`를 Lima에 전달합니다.
+- 두산 드라이버는 해당 VM에서 도메인 76으로 하나만 실행합니다. 기존 드라이버가 정상 동작 중이면 다시 시작하지 마세요. 드라이버 시작은 제어권 전환을 요청할 수 있습니다.
+- Arduino IDE의 시리얼 모니터를 닫습니다. 다른 포트를 쓰면 아래 명령에 `--port 포트경로`를 추가하세요.
+
+담당자가 준비를 마친 뒤 드라이버가 필요할 때만 VM 터미널에서 실행합니다.
+
+```sh
+cd ~/halli-demo/halli_galli_dealer
+ROS_DOMAIN_ID=76 ./driver.sh real nogui
+```
+
+Mac의 프로젝트 폴더에서 아래 명령으로 상단 영상, 빨간 팔 대기 자세와 ESP32 연결을 확인합니다. **시리얼 연결 시 게이트가 움직일 수 있습니다.** 이 명령은 두산에 배분 명령을 보내지 않으며 두산의 준비 상태도 확인하지 않습니다.
+
+```sh
+./halli-game nojudge --count 1 --first A --reach-10mm --b-pitch-3deg --check-only
+```
+
+아래는 실제 5장 배분 명령입니다. 현장에서 제어기 대기와 정상 운전 조건을 확인한 후 실행합니다. 옵션을 빼면 시작 칸과 릴리즈 위치가 달라질 수 있습니다.
+
+```sh
+./halli-game nojudge --count 5 --first A --reach-10mm --b-pitch-3deg --close-gate
+```
+
+- `--count`는 마지막 카드 번호입니다. 새 20장은 5를 20으로 바꿉니다. `--first A`는 실제 A칸에서 시작해 B칸과 교대로 배분합니다.
+- `--reach-10mm`는 두 칸의 Y 보정을 운반 목표에 반영하고 `--b-pitch-3deg`는 B칸 자세를 변경합니다. `--close-gate`는 시작 시 91°를 요청합니다.
+- `--staged`는 이미 나온 카드 한 장을 PRESS_AWAY에서 레버 재누름 없이 집을 때 사용합니다. 보호정지 복구 기능은 없습니다.
+- 팔의 요청 속도와 실제 상한은 다를 수 있습니다. `[PROFILE]`에서 적용 상한을 확인하세요.
+
+## 4. 결과 읽기
+
+터미널 첫 부분에 이번 `recordings/dealer-camera/nojudge-*/` 경로가 나옵니다. 해당 폴더의 `results.jsonl`을 확인하세요.
+
+| 기록 | 의미 |
+| --- | --- |
+| `PLACED` / `RELEASE` | 릴리즈 보고 / 후속 영상 판정. 카드 정상 착지는 판정 내용까지 확인 |
+| `review` / `frame_reads` | 판독 불확실. 후속 3장이 서로 다르면 각 판독값 기록 |
+| `RED_START` / `RED_RETURN` | 같은 기호 합이 정확히 5일 때 누름 시작 / 대기 자세 복귀 |
+| `NO_SWITCH` | 누름 뒤 B1 또는 B2 입력을 받지 못함 |
+| `GATE_DONE` / `GATE_UNVERIFIED` | ESP32 응답과 개폐 영상 확인 / 개폐 검증 실패 |
+| `HOME` | 마지막 카드 뒤 딜러가 복귀를 보고하고 정상 종료 |
+
+카드가 다섯 장 쌓이는 것 자체는 버튼 조건이 아닙니다. B1 또는 B2가 이미 들어왔으면 추가로 빨간 팔을 누르지 않고 게이트 동작을 처리합니다. `DONE`만으로는 게이트가 움직였다고 판단하지 않습니다.

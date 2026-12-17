@@ -30,7 +30,7 @@ const bool LCD_UPSIDE_DOWN = true;     // LCD를 거꾸로 달았을 때 true (�
 const char LCD_LABEL_LEFT[] = "HUMAN";
 const char LCD_LABEL_RIGHT[] = "AI";
 
-const int ANGLE_INIT = 82;          // 닫힘(대기) 각도
+const int ANGLE_INIT = 91;          // 닫힘(대기) 각도
 const int ANGLE_OPEN = 5;            // 열림 각도
 const unsigned long OPEN_HOLD_MS = 2000;     // 열린 채 유지하는 시간
 const unsigned long SERVO_TRAVEL_MS = 500;   // 닫힘 각도로 돌아가는 데 주는 시간 (이후 DONE)

@@ -271,7 +271,7 @@ class Console:
                 raise ValueError("현재 사용할 수 없는 명령이에요.")
 
     def dealer_line(self, line):
-        if line.startswith(("[MOVE]", "[GRIPPER]", "[LIFT]", "[FEED]", "[DELIVERY]", "[CYCLE]")):
+        if line.startswith(("[MOVE]", "[GRIPPER]", "[LIFT]", "[FEED]", "[PICK]", "[DELIVERY]", "[CYCLE]")):
             self.update(stage=line)
             self.event(line)
 

@@ -1,3 +1,4 @@
+from copy import deepcopy
 from functools import cached_property
 import unittest
 from unittest.mock import MagicMock, Mock, call, patch
@@ -68,16 +69,22 @@ class DealerCycleTests(unittest.TestCase):
             (['clear','angled','angled','unknown'], 2, False),
             (['clear','angled','angled','clear'], 2, False),
             (['clear','angled','angled'] + ['angled'] * 4 + ['grippable'], 6, True),
-            (['clear','angled','angled'] + ['angled'] * 5 + ['grippable'], 6, True),
-            (['angled'] * 7 + ['grippable'], 5, True),
+            (['clear','angled','angled'] + ['angled'] * 5 + ['grippable'], 6, False),
+            (['angled'] * 7 + ['grippable'], 5, False),
             (['angled','angled','grippable'], 1, True),
             (['clear','clear'] * 7 + ['clear','angled','angled','grippable'], 9, True),
             (['clear','clear','grippable'], 1, True),
-            (['short'], 0, True),
-            (['clear', 'short'], 1, True),
+            (['short', 'short'], 1, True),
+            (['short', 'grippable'], 1, True),
+            (['short', 'clear'], 1, False),
+            (['short', 'unknown'], 1, False),
+            (['clear', 'short', 'short'], 2, True),
+            (['clear', 'short', 'grippable'], 2, True),
             (['angled_ready_upper'], 0, True),
             (['very_short', 'angled_ready_lower'], 1, True),
-            (['angled', 'short'], 0, True),
+            (['angled', 'short', 'short'], 1, True),
+            (['angled_upper'] * 6, 5, False),
+            (['angled_lower', 'angled_ready_upper'], 1, True),
             (['very_short', 'short'], 1, True),
             (['very_short'] * 5 + ['short'], 5, True),
             (['very_short'] * 6, 5, True),
@@ -91,7 +98,9 @@ class DealerCycleTests(unittest.TestCase):
                 self.assertEqual(sum(c.args[0]=='PRESS_DOWN' for c in arm.movej.call_args_list), attempts)
 
     def test_staged_card_can_be_picked_without_another_lever_stroke(self):
-        for state, expected in [("short", True), ("very_short", True), ("angled", True),
+        for state, expected in [("short", True), ("very_short", True), ("angled", False),
+                                ("angled_lower", False), ("angled_upper", False),
+                                ("angled_ready_upper", True), ("angled_ready_lower", True),
                                 ("grippable", True), ("unknown", False), ("clear", False)]:
             with self.subTest(state=state):
                 arm = Mock()
@@ -102,7 +111,8 @@ class DealerCycleTests(unittest.TestCase):
                     self.assertEqual(arm.pickup_state, state)
 
     def test_outlet_geometry_distinguishes_retry_from_unknown(self):
-        camera = self.camera
+        camera = deepcopy(self.camera)
+        camera.regions.pop("card_strip")  # Legacy tip-only camera.
         frame = np.zeros((720,1280,3), np.uint8)
         def insert(key, patch):
             x,y,X,Y = camera.regions[key]
@@ -192,10 +202,14 @@ class DealerCycleTests(unittest.TestCase):
         x, y, right, bottom = camera.regions["anchor"]
         frame[y:bottom, x:right] = camera.anchor
         x, y, right, bottom = camera.regions["card_strip"]
-        for widths, state, end in [((12, 18, 19, 0, 0), "angled_ready", "upper"),
-                                   ((0, 0, 19, 18, 12), "angled_ready", "lower"),
-                                   ((8, 7, 5, 2, 1), "angled_ready", "upper"),
-                                   ((1, 2, 5, 7, 8), "angled_ready", "lower"),
+        for widths, state, end in [((12, 18, 19, 0, 0), "angled", "upper"),
+                                   ((0, 0, 19, 18, 12), "angled", "lower"),
+                                   ((8, 7, 5, 2, 1), "angled", "upper"),
+                                   ((1, 2, 5, 7, 8), "angled", "lower"),
+                                   ((12, 13, 11, 5, 4), "angled_ready", "upper"),
+                                   ((4, 5, 11, 13, 12), "angled_ready", "lower"),
+                                   ((10, 17, 25, 10, 0), "angled", "upper"),
+                                   ((0, 10, 25, 17, 10), "angled", "lower"),
                                    ((4, 4, 1, 0, 0), "angled", "upper"),
                                    ((0, 0, 1, 4, 4), "angled", "lower")]:
             with self.subTest(widths=widths, end=end):
@@ -229,7 +243,8 @@ class DealerCycleTests(unittest.TestCase):
                                  short_pick_lift(grasp, state, grasp[2] + 40.0)[:2])
 
     def test_dispenser_uses_its_fixed_anchor_for_small_image_shifts(self):
-        camera = self.camera
+        camera = deepcopy(self.camera)
+        camera.regions.pop("card_strip")
         for dx, dy, expected in [(2, -1, "grippable"), (12, 0, "unknown")]:
             with self.subTest(dx=dx, dy=dy):
                 frame = np.zeros((720, 1280, 3), np.uint8)

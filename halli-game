@@ -1,4 +1,15 @@
 #!/bin/sh
 set -eu
 project="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-exec "${LEROBOT_PYTHON:-$HOME/miniforge3/envs/lerobot/bin/python}" -B -u "$project/halli_game.py" "$@"
+if [ -n "${LEROBOT_PYTHON:-}" ]; then
+    python=$LEROBOT_PYTHON
+elif [ -n "${VIRTUAL_ENV:-}" ] && [ -x "$VIRTUAL_ENV/bin/python" ]; then
+    python="$VIRTUAL_ENV/bin/python"
+elif [ -x "$project/.venv/bin/python" ]; then
+    python="$project/.venv/bin/python"
+elif [ -x "$HOME/miniforge3/envs/lerobot/bin/python" ]; then
+    python="$HOME/miniforge3/envs/lerobot/bin/python"
+else
+    python=python3
+fi
+exec "$python" -B -u "$project/halli_game.py" "$@"

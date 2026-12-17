@@ -14,3 +14,8 @@ build/
 arduino/firmware-backups/
 /recordings/
 /card-layout.json
+/tests/fixtures/
+/results.jsonl
+*.bundle
+.env
+.env.*

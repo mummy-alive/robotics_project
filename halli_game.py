@@ -1,5 +1,4 @@
-"""Connect the Mac camera and red-button action to the team's Halli Galli controller.
-"""
+"""Connect the Mac camera and red-button action to the team's Halli Galli controller."""
 
 import argparse
 import base64
@@ -21,6 +20,7 @@ from uuid import uuid4
 
 import card_button as vision
 from deal_verification import DealCheck, DealVision, inspect_supply
+from lima_deal_one import inspection_reply
 
 PROJECT = Path(__file__).resolve().parent
 from halligalli import Card, Classifier, Dealer, GameConfig, GameController, Mcu, State
@@ -163,7 +163,8 @@ class LimaDealer:
     def ready_at_lever(self):
         return self._at_lever and self._process is not None and self._process.poll() is None
 
-    def _command(self, side):
+    @staticmethod
+    def _command(side):
         script = (PROJECT / "lima_deal_one.py").read_text()
         command = 'cd "$HOME/halli-demo/halli_galli_dealer" && source ./env.sh && exec python3 -u -c "$@"'
         return ["limactl", "shell", "halli-doosan", "bash", "-lc", command, "dealer", script, side]
@@ -185,7 +186,7 @@ class LimaDealer:
             if line.startswith("HALLI_INSPECT "):
                 if not process.stdin.closed:
                     nonce = line.split()[-1]
-                    verdict = self.inspect_feed(nonce)
+                    verdict = inspection_reply(nonce, self.inspect_feed(nonce))
                     process.stdin.write(f"{nonce} {verdict}\n")
                     process.stdin.flush()
             elif line.startswith("HALLI_NO_PLACEMENT "):
@@ -298,8 +299,11 @@ class MacGame(GameController):
 
 
 class ServerJudgedGame(MacGame):
-    def __init__(self, table, mcu, press, judge, game):
+    def __init__(self, table, mcu, press, judge, game, *, ejections=None):
         super().__init__(table, table, mcu, press=press)
+        self.ejections = ejections
+        if ejections is not None:
+            self._start_signal = ejections.prepare
         self.table = table
         self.judge = judge
         self.claim_seq = game["last_claim"]
@@ -322,6 +326,11 @@ class ServerJudgedGame(MacGame):
                                            "first_button": "ai" if player == 1 else "human",
                                            "arm_in_flight": arm_in_flight})
         result = answer["result"]
+        if self.ejections and expects == "award":
+            gate = answer["game"].get("gate") or {}
+            if (answer.get("replayed") is not False or gate.get("claim_seq") != self.claim_seq
+                    or result.get("points", 0) <= 0):
+                raise RuntimeError(f"새 득점이 확인되지 않았어요. {result}")
         if result["verdict"] != expects:
             raise RuntimeError(f"4090 Judge가 {self.judge.game_id}의 {self.claim_seq}번 판정을 보류했어요. {result}")
         scores = answer["game"]["scores"]
@@ -351,11 +360,19 @@ class ServerJudgedGame(MacGame):
         claim = {"claim_seq": self.gate_claim["claim_seq"]}
         if self.gate_claim["status"] == "waiting_for_arm":
             self.judge.call("arm-returned", claim)
+        if self.ejections:
+            self.ejections.before(self.table.verified_cards, self.claim_seq)
         if not self.judge.call("gate-claim", claim)["execute"]:
             raise RuntimeError("4090 Judge의 게이트 실행권을 확인할 수 없어요.")
-        super()._do_dump()
-        self.judge.call("gate-done", claim)
+        if self.ejections:
+            self.ejections.observe(super()._do_dump)
+            self._check_mcu()
+        else:
+            super()._do_dump()
+        ack = self.judge.call("gate-done", claim)
         with self._lock:
+            if self.ejections and self.ejections.confirm(ack["game"]):
+                self._transition(State.END)
             self.gate_claim = None
             self._ignore_until = 0.
 
@@ -510,17 +527,16 @@ class CameraTable(Dealer, Classifier):
 
 
 def demo():
-    samples = PROJECT / "recordings/card-samples"
-    manifest = json.loads((samples / "pairs.json").read_text(encoding="utf-8"))
-    sample = next(pair for pair in manifest["pairs"] if pair["id"] == "innomaker-4-1")
+    samples = PROJECT / "examples/cards"
     cards = []
-    for row in sample["cards"]:
-        image = vision.cv2.imread(str(samples / row["image"]))
+    for suffix, expected in (("a", 4), ("b", 1)):
+        path = samples / f"innomaker-4-1-{suffix}.png"
+        image = vision.cv2.imread(str(path))
         if image is None:
-            raise RuntimeError(f"샘플 이미지를 읽을 수 없어요. {row['image']}")
+            raise RuntimeError(f"샘플 이미지를 읽을 수 없어요. {path}")
         card = read_card(vision.prepare_card(image, reader="rules"))
-        if card != Card(row["count"], row["shape"]):
-            raise RuntimeError(f"샘플 판독 결과가 라벨과 달라요. {row['image']}")
+        if card != Card(expected, "bar"):
+            raise RuntimeError(f"샘플 판독 결과가 라벨과 달라요. {path}")
         cards.append(card)
     dealer = MockDealer([*cards, Card(0, "H")])
     transport = MockMcu()
@@ -583,6 +599,8 @@ def play(args):
         if game["gate"] is not None or game["review"] is not None:
             raise RuntimeError(f"Judge 게임 {judge.game_id}에 확인 중인 라운드가 있어요.")
         print(f"4090 Judge 연결 · 게임 {judge.game_id}", flush=True)
+        if getattr(args, "scored_ejections", None) and (game["last_claim"] or game["last_gate"]):
+            raise RuntimeError("배출 횟수 제한은 새 게임에서만 시작할 수 있어요.")
     dealer = RosDealer(judge, game) if args.ros_dealer else None
     if args.lima_dealer:
         dealer = LimaDealer(continuous=True)
@@ -602,6 +620,10 @@ def play(args):
         print("카드 미리보기에서 게임으로 카메라를 전환해요.", flush=True)
         subprocess.run([str(PROJECT / "card-button"), "stop"], check=True)
     with vision.camera_owner(), vision.camera_frames(camera, size, fps) as latest, ExitStack() as resources:
+        session = None
+        if getattr(args, "scored_ejections", None):
+            from scored_ejections import Ejections, GateButtons, GuardedDealer, start_check
+            session = start_check(resources, latest, size, judge)
         if args.no_mcu:
             deadline = monotonic() + 5
             while not latest and monotonic() < deadline:
@@ -616,13 +638,16 @@ def play(args):
             resources.callback(transport.close)
             transport.verify_idle()
             print(f"카메라 · {camera} | ESP32 · {port} | AI 버튼 신호 · {args.ai_button}")
-            mcu = MatchButtons(transport, args.ai_button)
+            mcu = (GateButtons if session else MatchButtons)(transport, args.ai_button)
         directory = args.layout.resolve().parent
         profile = layout.get("deal_verification")
         verifier = DealVision(directory / profile, size) if profile else None
         if args.lima_dealer and verifier is None:
             raise ValueError("두산 배분 검증을 위한 카메라 보정 파일이 필요해요.")
-        if args.lima_dealer:
+        if session:
+            verifier = session.evidence.camera
+            dealer = resources.enter_context(GuardedDealer(session, judge))
+        elif args.lima_dealer:
             dealer.inspect_feed = lambda nonce: inspect_supply(latest, verifier, nonce, include_direction=True)
             resources.enter_context(dealer)
         table = CameraTable(latest, transforms, vision.empty_slots(layout, directory), dealer, verifier)
@@ -630,7 +655,15 @@ def play(args):
         if judge is None:
             MacGame(table, table, mcu, press=press).run()
         else:
-            ServerJudgedGame(table, mcu, press, judge, game).run()
+            ejections = None
+            if session:
+                ejections = Ejections(args.scored_ejections, session, mcu)
+                press = dealer.guarded_press(press)
+            ServerJudgedGame(table, mcu, press, judge, game, ejections=ejections).run()
+            if session:
+                if len(ejections.done) != args.scored_ejections:
+                    raise RuntimeError("목표 배출 횟수 전에 게임이 중단됐어요.")
+                dealer.finish()
 
 
 def main():
@@ -639,6 +672,8 @@ def main():
     console = subcommands.add_parser("console", help="Mac 게임 콘솔과 실시간 디지털 트윈 열기")
     console.add_argument("--resume-round", type=Path, help="득점 완료 기록에서 다음 라운드 이어가기")
     subcommands.add_parser("demo", help="저장 카드와 가상 MCU로 검증")
+    files = subcommands.add_parser("station-files", help="장비 연결 없이 nojudge의 로컬 파일 확인")
+    files.add_argument("--copy-from", type=Path, help="같은 작업대의 원본 폴더에서 필요한 파일만 복사")
     replay = subcommands.add_parser("verify-deal", help="실제 배분 프레임으로 공급·착지·판정 검증")
     replay.add_argument("--layout", type=Path, default=PROJECT / "card-layout.json")
     replay.add_argument("--camera", default="Innomaker-U20CAM-720P")
@@ -656,16 +691,62 @@ def main():
     live.add_argument("--red-arm", action="store_true", help="대기 자세의 빨간 팔로 AI 버튼 누르기")
     live.add_argument("--judge-url", help="SSH 터널로 연결한 4090 Judge URL")
     live.add_argument("--game-id", help="4090 Judge가 점수를 보관할 게임 ID")
+    live.add_argument("--scored-ejections", type=int,
+                      help="기존 두 카메라 고속 배분 모드에서 득점·실물 배출 N회 후 종료")
     dealers = live.add_mutually_exclusive_group()
     dealers.add_argument("--lima-dealer", action="store_true", help="Mac 직결 두산으로 한 장씩 배분하고 카메라로 검증")
     dealers.add_argument("--ros-dealer", action="store_true", help="4090에서 두산 ROS의 딜러 Open 신호 대기")
+    local = subcommands.add_parser(
+        "nojudge", help="고속 딜링 · 로컬 합 5로 빨간 팔, B1/B2 신호로 게이트",
+        description="M0609 고속 딜링 · 관절별 최대 150/150/180/220/220/220°/s, 집기 전 직선 구간 회전 최대 "
+                    "220°/s. 카드 추출 속도 유지. 로컬 합 5일 때 빨간 팔이 누르고, 실제 B1/B2 입력으로 "
+                    "게이트가 한 번 열렸다 닫힙니다.")
+    local.add_argument("--count", type=int, required=True, help="새 배분의 마지막 번호")
+    local.add_argument("--finish-held-b", action="store_true", help="기존 인출 대기점에서 든 카드를 B칸에 먼저 놓고 새 배분 시작")
+    local.add_argument("--resume-held", action="store_true", help="현재 든 카드를 --next-card 순번으로 놓고 이어서 배분")
+    local.add_argument("--resume-descent", action="store_true", help="공급기 위에서 멈춘 한 장의 남은 수직 하강부터 이어서 배분")
+    local.add_argument("--resume-corner", action="store_true", help="기록된 모서리 하강 또는 중앙 복귀 중단점에서 레버 재누름 없이 재개")
+    local.add_argument("--close-gate", action="store_true", help="배분 전 게이트를 91도로 닫고 응답 확인")
+    local.add_argument("--port", default="/dev/cu.usbserial-0001")
+    local.add_argument("--layout", type=Path, default=PROJECT / "card-layout.json")
+    local.add_argument("--first", choices=("A","B"), default="B", help="현장 첫 배분 칸")
+    local.add_argument("--from-open-a", action="store_true", help="A칸 릴리즈 후 집게가 열린 상태에서 시작")
+    local.add_argument("--reach-10mm", action="store_true", help="원래 위치 기준 Y+10mm, ZYZ 중간 각도 -2°로 한 번에 운반")
+    local.add_argument("--b-pitch-3deg", action="store_true",
+                       help="Y+10mm 유지, 물리 B칸만 베이스 X축 +3°로 릴리즈")
+    local.add_argument("--tilt-profile", type=Path, help="상단 영상과 현장 검증된 기울임 집기 자세를 연결한 JSON")
+    local.add_argument("--next-card", type=int, default=1, help="이어갈 카드 번호. count는 마지막 번호")
+    local.add_argument("--staged", action="store_true", help="레버 대기점에서 이미 나온 한 장으로 시작")
+    local.add_argument("--check-only", action="store_true", help="배분 없이 카메라·빨간 팔·포트 확인")
     args = parser.parse_args()
+    if args.mode == "nojudge" and (not 1 <= args.next_card <= args.count or
+                                   (args.b_pitch_3deg and (not args.reach_10mm or args.finish_held_b)) or
+                                   (args.finish_held_b and (args.staged or args.from_open_a or
+                                    args.first != "A" or args.next_card != 1 or not args.reach_10mm)) or
+                                   (args.resume_corner and args.tilt_profile) or
+                                   ((args.resume_held or args.resume_descent or args.resume_corner) and
+                                    (sum((args.resume_held,args.resume_descent,args.resume_corner))>1 or args.finish_held_b
+                                     or args.staged or args.from_open_a or not args.reach_10mm)) or
+                                   (args.from_open_a and (args.staged or args.reach_10mm))):
+        parser.error("이어갈 카드 번호와 시작 위치를 확인하세요")
+    if args.mode == "play" and args.scored_ejections is not None:
+        if (args.scored_ejections < 1 or args.no_mcu or not args.red_arm or
+                not args.lima_dealer or not args.judge_url):
+            parser.error("배출 제한에는 양수, 실물 MCU, --red-arm, --lima-dealer, --judge-url이 필요해요.")
     if args.mode == "play" and not args.no_mcu and not args.ai_button:
         parser.error("ESP32로 실행하려면 --ai-button {B1,B2}를 지정해 주세요.")
     if args.mode == "play" and args.ros_dealer and not (args.judge_url and args.game_id):
         parser.error("--ros-dealer에는 --judge-url과 갤럭시북과 공유할 --game-id가 필요해요.")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
+        if args.mode == "station-files":
+            from station_files import check
+            check(args.copy_from)
+            return 0
+        if args.mode == "nojudge":
+            from nojudge import play as local_play
+            local_play(args)
+            return 0
         if args.mode == "console":
             from halli_console import serve
             return serve(args.resume_round)

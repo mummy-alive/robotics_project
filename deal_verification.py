@@ -15,10 +15,10 @@ from card_button import shape_of_contour
 VISIBLE_OUTLET = ("grippable", "short", "very_short", "angled", "angled_ready")
 OUTLET_LABELS = {
     "grippable": "잘 튀어나옴 · 바로 집기",
-    "short": "조금 튀어나옴 · 바로 집기",
+    "short": "조금 튀어나옴 · 레버 보정",
     "very_short": "매우 조금 튀어나옴 · 레버 보정",
     "angled": "카드가 기울어짐 · 레버 보정",
-    "angled_ready": "한쪽 끝이 충분히 튀어나옴 · 바로 집기",
+    "angled_ready": "한쪽 끝이 충분히 튀어나옴 · 기울여 집기",
     "clear": "출구 비어 있음",
 }
 
@@ -98,14 +98,17 @@ class DealVision:
         reading, _ = self.slot_strip_evidence(frame, offset)
         return "visible" if reading in VISIBLE_OUTLET else reading
 
-    def slot_strip_evidence(self, frame, offset):
+    def slot_strip_profile(self, frame, offset):
+        """Measure all five bands in order, including the far end of the card."""
         box = self.regions.get("card_strip")
         if box is None:
-            return "unknown", None
+            return None
         dx, dy = offset
         x, y, right, bottom = box
         margin = 8
         strip = frame[y+dy:bottom+dy, x+dx-margin:right+dx+margin].astype(np.int16)
+        if strip.shape[:2] != (bottom-y, right-x+2*margin) or bottom-y < 76 or right-x < 50:
+            return None
         widths, slot_contrast, valid = [], [], []
         for row, centre in ((2, 23), (17, 27), (37, 34), (57, 40), (73, 45)):
             band = strip[row-2:row+3].mean(axis=0)
@@ -121,21 +124,34 @@ class DealVision:
             starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
             widths.append(int((ends - starts).max(initial=0)))
             slot_contrast.append(float(blue[centre-4:centre+5].min() / max(background, 1)))
-        if sum(valid) < 4:
+        return widths, slot_contrast, valid
+
+    def slot_strip_evidence(self, frame, offset):
+        profile = self.slot_strip_profile(frame, offset)
+        if profile is None:
             return "unknown", None
+        widths, slot_contrast, valid = profile
+        if not all(valid) or max(widths) > 30:
+            return "unknown", None
+        # At the edge of the registration window, the short card from
+        # deal 18 can look like [4, 4, 5, 8, 8]. Correct it before grasping.
+        if 4 <= min(widths) and max(widths) <= 12 and max(widths) - min(widths) <= 4:
+            return "short", None
         for end, ordered in (("upper", widths), ("lower", widths[::-1])):
             high, low = min(ordered[:2]), max(ordered[-2:])
-            if (all(valid) and high >= 4 and max(ordered) <= 30
-                    and high - low >= 4 and low <= .6 * high):
+            # A wedge can peak in the middle. A missing tip (deal 19)
+            # needs correction, even when four bands look wide enough.
+            if high >= 4 and ordered[-1] <= 2 and high - ordered[-1] >= 4:
+                return "angled", end
+            if high >= 4 and high - low >= 4 and low <= .6 * high:
                 return ("angled_ready" if high >= 7 else "angled"), end
-        if all(valid[:4]) and all(10 <= width <= 30 for width in widths[:4]) and np.median(widths[:4]) >= 13:
+        if min(widths) >= 10 and max(widths) - min(widths) <= 5 and np.median(widths) >= 13:
             return "grippable", None
-        reliable_widths = [width for width, usable in zip(widths, valid) if usable]
-        if max(reliable_widths) <= 12 and sum(4 <= width <= 12 for width in reliable_widths) >= 3:
+        if max(widths) <= 12 and sum(4 <= width <= 12 for width in widths) >= 3:
             return "short", None
-        if all(valid) and max(widths) <= 6 and sum(value < .62 for value in slot_contrast) >= 2:
+        if max(widths) <= 6 and sum(value < .62 for value in slot_contrast) >= 2:
             return "very_short", None
-        if all(valid) and max(widths) <= 3 and min(slot_contrast) >= .72:
+        if max(widths) <= 3 and min(slot_contrast) >= .72:
             return "clear", None
         return "unknown", None
 
@@ -168,10 +184,9 @@ class DealVision:
         offset = self.dispenser_offset(frame)
         if offset is None:
             return "unknown", None
-        reading, end = self.slot_strip_evidence(frame, offset)
-        if reading == "unknown":
-            reading = self.tip_evidence(self.outlet_patch(frame, offset))
-        return reading, end
+        if "card_strip" in self.regions:
+            return self.slot_strip_evidence(frame, offset)
+        return self.tip_evidence(self.outlet_patch(frame, offset)), None
 
     def tip_evidence(self, patch):
         outlet = self._outlet_state(patch)
@@ -364,7 +379,7 @@ class DealCheck:
                 return dict(result, reason="대상 슬롯에 새 카드가 놓인 변화 부족")
         pairs = [self.camera.slots(frame) for frame in frames]
         if any(pair != pairs[0] for pair in pairs):
-            return dict(result, reason="연속 프레임 판독 불일치")
+            return dict(result, reason="연속 프레임 판독 불일치", frame_reads=pairs)
         pair = pairs[0]
         result["cards"] = pair
         if any(shape == "unknown" for shape, _ in pair) or pair[self.side][0] == "empty":
@@ -389,7 +404,7 @@ def inspect_supply(latest, verifier, nonce, stopped=lambda: False, report=print,
         if not latest:
             continue
         stamp, frame = latest[-1]
-        if stamp <= last or monotonic()-stamp > .35:
+        if stamp <= last or not 0 <= monotonic() - stamp <= .35:
             continue
         observation = verifier.pickup_observation(frame)
         reading, end = observation
@@ -402,7 +417,12 @@ def inspect_supply(latest, verifier, nonce, stopped=lambda: False, report=print,
             label = OUTLET_LABELS[reading]
             if "-staged-" in nonce or "-extracted-" in nonce:
                 label = label.split(" · ", 1)[0]
-            report(f"공급기 {nonce} · {label}{direction}")
+            if reading == "short" and "-corrected-" in nonce:
+                label = "보정 후에도 짧음 · 직접 집기"
+            offset = verifier.dispenser_offset(frame)
+            profile = verifier.slot_strip_profile(frame, offset) if offset is not None else None
+            detail = f" · 폭 {profile[0]}px · 오프셋 {offset}" if profile else ""
+            report(f"공급기 {nonce} · {label}{direction}{detail}")
             if include_direction and end is not None:
                 return f"{reading}_{end}"
             return reading
