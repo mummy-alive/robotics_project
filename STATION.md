@@ -34,6 +34,21 @@ export FFMPEG="$(dirname "$LEROBOT_PYTHON")/ffmpeg"
 
 Lima 내부 티칭 좌표는 별도로 관리합니다. 다른 작업대에 기존 좌표를 그대로 적용하지 마세요. 모서리 집기는 검증된 형태로 제한됩니다.
 
+<a id="lerobot"></a>
+### LeRobot 팔과 리더의 보정 파일
+
+실제 모터 프로그램을 실행할 계정에서 Windows는 `py -3 install_station.py --lerobot-only`, WSL 또는 macOS는 `python3 install_station.py --lerobot-only`로 설치합니다. `--check`를 추가하면 기존 파일만 대조합니다. 장비에 연결하거나 모터 값을 쓰지 않습니다. 다른 보정값이 있으면 덮어쓰지 않습니다.
+
+[전용 ZIP](calibration/lerobot-calibration.zip) 안의 경로는 실행 계정의 `~/.cache/huggingface/lerobot/calibration/`을 기준으로 합니다. 기존 작업대용 ZIP의 빨간 팔 파일과 내용이 같습니다.
+
+| 역할 | 보정 파일 |
+| --- | --- |
+| 빨간 팔 | [robots/so_follower/follower_red.json](calibration/lerobot/robots/so_follower/follower_red.json) |
+| 두 번째 팔 (코드에서 green, 버튼 기록에서 gray) | [robots/so_follower/follower.json](calibration/lerobot/robots/so_follower/follower.json) |
+| 조작용 리더 | [teleoperators/so_leader/leader.json](calibration/lerobot/teleoperators/so_leader/leader.json) |
+
+각 파일에 모터 6개의 ID, 구동 모드, 홈 오프셋, 범위가 들어 있습니다. COM 포트 번호는 포함되지 않습니다. 팀 장비별 데이터이므로 다른 개체에 그대로 적용하지 마세요.
+
 ## 3. 실물 연결과 배분
 
 장비 담당자가 현장 접근을 통제하고 비상정지 수단, 두 팔의 이동 경로, 케이블, 레버, 트레이와 배출구를 확인합니다. 체결 상태와 보정값을 확인하고, 빨간 팔은 저장된 버튼 대기 자세, 두산은 티칭된 HOME 또는 PRESS_AWAY, 새 배분은 출구가 빈 상태에서 시작합니다.

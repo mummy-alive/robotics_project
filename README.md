@@ -2,6 +2,19 @@
 
 두산 M0609가 카드를 나눠 주고, 위쪽 카메라가 두 칸의 기호를 읽습니다. `nojudge`에서는 같은 기호의 합이 5가 되면 빨간 SO-101이 버튼을 누릅니다. ESP32가 B1 또는 B2 입력을 보내면 게이트가 열렸다 닫힙니다.
 
+## LeRobot 모터 보정값 3개 받기
+
+[LeRobot 전용 ZIP](https://raw.githubusercontent.com/mummy-alive/robotics_project/codex/halli-nojudge/calibration/lerobot-calibration.zip) · [JSON 원본](calibration/lerobot/) · [파일별 설명](STATION.md#lerobot)
+
+같은 팀 장비를 사용하는 경우 최신 브랜치의 프로젝트 폴더에서 실행합니다. 기존 작업대 자료 34개를 설치한 PC에서도 사용할 수 있습니다.
+
+```powershell
+py -3 .\install_station.py --lerobot-only
+py -3 .\install_station.py --lerobot-only --check
+```
+
+`Verified 3 files`가 표시되면 두 팔과 리더의 보정 파일이 모두 원본과 일치합니다.
+
 ## Windows에서 팀 작업대 보정 자료 받기
 
 [보정 ZIP 다운로드](https://raw.githubusercontent.com/mummy-alive/robotics_project/codex/halli-nojudge/calibration/nojudge-station.zip) · [설치 코드](install_station.py)
