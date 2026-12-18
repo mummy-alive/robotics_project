@@ -2,6 +2,19 @@
 
 두산 M0609가 카드를 나눠 주고, 위쪽 카메라가 두 칸의 기호를 읽습니다. `nojudge`에서는 같은 기호의 합이 5가 되면 빨간 SO-101이 버튼을 누릅니다. ESP32가 B1 또는 B2 입력을 보내면 게이트가 열렸다 닫힙니다.
 
+## Windows에서 팀 작업대 보정 자료 받기
+
+[보정 ZIP 다운로드](https://raw.githubusercontent.com/mummy-alive/robotics_project/codex/halli-nojudge/calibration/nojudge-station.zip) · [설치 코드](install_station.py)
+
+이 브랜치의 프로젝트 루트에서 PowerShell로 실행합니다. Git으로 받았다면 ZIP도 이미 포함되어 있습니다.
+
+```powershell
+py -3 .\install_station.py
+py -3 .\install_station.py --check
+```
+
+Python 표준 라이브러리만 사용하며 장비에는 연결하지 않습니다. `Verified 34 files`가 나오면 완료입니다. [설정 경로와 Windows 실행 범위](STATION.md#calibration)를 확인하세요.
+
 ## 처음 실행하기
 
 Python 3.12와 Git이 있는 macOS 또는 Linux 터미널에서 아래 명령을 실행하세요. 데모는 저장소에 포함된 [막대 4개](examples/cards/innomaker-4-1-a.png)와 [막대 1개](examples/cards/innomaker-4-1-b.png) 사진을 읽습니다. 카메라, 로봇, 시리얼 포트, 외부 판정 서버에 연결하지 않습니다.
@@ -24,7 +37,7 @@ python3.12 -m venv .venv
 | 기존 작업대의 설정 및 기준 자료 확인 | `./halli-game station-files` | 없음 |
 | 오프라인 테스트 | `.venv/bin/python -m unittest discover -s tests` | 없음 |
 
-저장소에는 작업대 녹화, 장비별 보정 파일, 동작 로그를 포함하지 않습니다. 이 자료가 필요한 재생 테스트는 기본 실행에서 건너뜁니다. 원본 자료가 있는 곳에서 `recordings/`, `tests/fixtures/`를 연결하고 `HALLI_REPLAY=1 .venv/bin/python -m unittest discover -s tests`로 전체 테스트를 실행할 수 있습니다.
+저장소에는 실험 전체 녹화와 로그를 포함하지 않습니다. 이 자료가 필요한 재생 테스트는 기본 실행에서 건너뜁니다. 원본 자료가 있는 곳에서 `recordings/`, `tests/fixtures/`를 연결하고 `HALLI_REPLAY=1 .venv/bin/python -m unittest discover -s tests`로 전체 테스트를 실행할 수 있습니다.
 
 ## 실제 장비에서 실행하기
 

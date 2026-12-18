@@ -21,18 +21,18 @@ export LEROBOT_PYTHON="$HOME/miniforge3/envs/lerobot/bin/python"
 export FFMPEG="$(dirname "$LEROBOT_PYTHON")/ffmpeg"
 ```
 
-## 2. 같은 작업대의 보정 자료 옮기기
+<a id="calibration"></a>
+## 2. 같은 작업대의 보정 자료 설치
 
-새 복제본 루트에서 원래 작업 폴더를 지정합니다. 원본 폴더에는 `card-layout.json`과 `recordings/`가 있어야 합니다.
+팀의 M0609 작업대와 빨간 SO-101용 [보정 ZIP](calibration/nojudge-station.zip)이 포함되어 있습니다. 프로젝트 루트에서 Windows는 `py -3 install_station.py`, WSL 또는 Mac은 `python3 install_station.py`를 실행하세요. 뒤에 `--check`를 붙이면 파일을 쓰지 않고 검증합니다. Python 패키지를 추가로 설치할 필요가 없습니다.
 
-```sh
-./halli-game station-files --copy-from "/path/to/original-project"
-./halli-game station-files
-```
+- 프로젝트 루트에 `card-layout.json`과 `recordings/` 아래 판독 및 버튼 자료를 설치합니다. 기존 nojudge 필수 자료 24개와 일반 카드 판독용 기준 자료 9개가 들어 있습니다.
+- `follower_red.json`은 실행 계정의 `~/.cache/huggingface/lerobot/calibration/robots/so_follower/`에 설치합니다. Windows 사용자 홈과 WSL 사용자 홈은 별개입니다. 모터 프로그램을 실행하는 환경에 설치하세요.
+- ZIP 전체의 SHA-256과 설치된 파일의 바이트를 확인합니다. 다른 보정값이 이미 있으면 경로를 표시하고 덮어쓰지 않습니다. 기존 자료를 보존하세요.
+- 이 설치기는 Windows에서도 사용할 수 있습니다. 현재 실기 제어 코드는 macOS의 카메라 입력, 시리얼 포트와 Lima 환경에 의존합니다. Windows 장치 연결과 실제 동작은 별도 설정이 필요합니다.
+- 기존 Mac에서 원본을 직접 쓰려면 `./halli-game station-files --copy-from "/path/to/original-project"`를 사용합니다. 이 경로는 기본 24개만 복사합니다.
 
-[station_files.py](station_files.py)는 필요한 24개 파일만 복사합니다. 같은 이름으로 다른 내용이 있으면 덮어쓰지 않습니다. 카메라 기준 목록과 파일 해시, 상단 영상 설정, 빨간 팔의 대기 데이터 및 판독기 초기화를 확인합니다. 장비를 열거나 제어권을 요청하지 않습니다. 이 파일들은 Git에서 제외됩니다.
-
-LeRobot 개별 모터 보정과 Lima 내부의 티칭 좌표는 별도로 관리합니다. 다른 작업대에는 기존 좌표를 그대로 적용하지 마세요. 특히 레버 깊이, 고정 가이드, 그리퍼 TCP, 트레이 위치와 버튼 누름 깊이는 설치에 따라 달라집니다. 모서리 집기는 검증된 형태로 제한됩니다. 실험용 `hold_z_card.py`와 `corner_*` 분석 결과만으로 모든 모서리 상태를 처리할 수 있다고 가정하지 마세요.
+Lima 내부 티칭 좌표는 별도로 관리합니다. 다른 작업대에 기존 좌표를 그대로 적용하지 마세요. 모서리 집기는 검증된 형태로 제한됩니다.
 
 ## 3. 실물 연결과 배분
 
